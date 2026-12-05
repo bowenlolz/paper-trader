@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模擬交易台 雲端版</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 版面：手機單欄；寬螢幕左圖表、右策略，下方庫存與成交紀錄。台股慣例：紅漲綠跌 */
+:root{
+  --bg:#f2f3f7; --panel:#ffffff; --ink:#151a27; --muted:#667085; --line:#dde1ea; --soft:#eef0f6;
+  --accent:#2a4bd7; --on-accent:#ffffff; --up:#cf2f2a; --dn:#0b8a5c; --warn:#a86a10;
+  --sans:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark; --bg:#0e1117; --panel:#161a23; --ink:#e8eaf0; --muted:#8e96a8; --line:#262c39; --soft:#1d222d;
+  --accent:#8aa2ff; --on-accent:#0e1117; --up:#ff5f58; --dn:#2cc48e; --warn:#e0a84a;
+}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);-webkit-text-size-adjust:100%}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.up{color:var(--up)} .dn{color:var(--dn)} .muted{color:var(--muted)}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.wrap{max-width:1180px;margin:0 auto;padding:14px 16px 48px;display:flex;flex-direction:column;gap:12px}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+.top h1{margin:0;font-size:20px;font-weight:700;letter-spacing:.02em}
+.top .sub{font-size:12px;color:var(--muted)}
+.feeds{display:flex;flex-wrap:wrap;gap:6px}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:3px 10px;font-size:12px}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.pill.live i{background:var(--dn);box-shadow:0 0 0 3px color-mix(in srgb,var(--dn) 25%,transparent)}
+.pill.err i{background:var(--up)} .pill.conn i{background:var(--warn)}
+.feedmsg{font-size:12px;color:var(--warn);min-height:0}
+
+.tabs{display:flex;gap:4px;background:var(--soft);padding:4px;border-radius:10px}
+.tabs button{flex:1;border:0;background:none;padding:8px 6px;border-radius:7px;font-weight:500;color:var(--muted)}
+.tabs button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+
+.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.summary div{background:var(--panel);padding:10px 12px;min-width:0}
+.summary .k{font-size:12px;color:var(--muted)}
+.summary .v{font-size:17px;font-weight:600;overflow-wrap:anywhere}
+.summary .big{grid-column:1/-1}
+.summary .big .v{font-size:24px}
+@media (min-width:760px){.summary{grid-template-columns:1.5fr repeat(4,1fr)}.summary .big{grid-column:auto}}
+
+.grid{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+@media (min-width:960px){.grid{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}.wide{grid-column:1/-1}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.panel h2{margin:0 0 8px;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+.watch{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
+.chip{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:5px 10px;text-align:left;line-height:1.25}
+.chip[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.chip b{display:block;font-size:13px;font-weight:500}
+.chip span{font-size:12px}
+.chip .auto{font-size:10px;color:var(--on-accent);background:var(--accent);border-radius:4px;padding:0 4px;margin-left:4px}
+.addrow{display:flex;gap:6px;margin:4px 0 10px}
+.addrow input{flex:1;min-width:0}
+input,select{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+input[type=number]{font-family:var(--mono)}
+.btn{border:1px solid var(--line);background:var(--soft);border-radius:7px;padding:7px 12px;font-weight:500;white-space:nowrap}
+.btn.buy{background:var(--up);border-color:var(--up);color:#fff}
+.btn.sell{background:var(--dn);border-color:var(--dn);color:#fff}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.sm{padding:3px 9px;font-size:12px}
+
+.symhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:6px}
+.symhead .name{font-weight:700}
+.symhead .px{font-size:26px;font-weight:600}
+.symhead .tools{margin-left:auto;display:flex;gap:6px;align-items:center}
+#cv{display:block;width:100%;height:300px}
+.legend{font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px}
+.legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:4px}
+.order{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.order label{font-size:13px;color:var(--muted)}
+.order input{width:110px}
+
+.field{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--line);flex-wrap:wrap}
+.field:last-child{border-bottom:0}
+.field label{font-size:13px}
+.field input[type=number]{width:92px;text-align:right}
+.field .pair{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.switch{display:flex;align-items:center;gap:8px;font-weight:700}
+.switch input{width:20px;height:20px;accent-color:var(--accent)}
+.hint{font-size:12px;color:var(--muted);background:var(--soft);border-radius:7px;padding:8px 10px;margin:8px 0}
+.cond{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0}
+.cond select,.cond input{padding:5px 6px}
+.cond input{width:84px}
+
+.tablebox{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:6px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:500;color:var(--muted);font-size:12px}
+th:first-child,td:first-child{text-align:left}
+td.l,th.l{text-align:left}
+.side{font-weight:700}
+.empty{color:var(--muted);font-size:13px;padding:10px 0}
+details.panel summary{cursor:pointer;font-weight:700;font-size:14px}
+.setgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:0 24px;margin-top:8px}
+.setgrid input[type=text]{width:100%}
+.foot{font-size:12px;color:var(--muted)}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;max-width:calc(100% - 32px);opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1}
+
+.halt{border:1px solid var(--warn);color:var(--warn);border-radius:8px;padding:8px 12px;font-size:13px;font-weight:500}
+@media (min-width:760px){.summary{grid-template-columns:repeat(4,1fr)}.summary .big{grid-column:span 2}}
+.status{font-size:12px;color:var(--muted)} .status.stale{color:var(--warn)}
+.eqbox canvas{display:block;width:100%;height:110px}
+.cfg{font-size:13px} .cfg td,.cfg th{white-space:normal}
+.tag{font-size:11px;border-radius:4px;padding:0 5px;border:1px solid var(--line);color:var(--muted)} .tag.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div><h1>模擬交易台 <span class="tag on">雲端版</span></h1><div class="sub">GitHub Actions 每 5 分鐘自動判斷一次，這個頁面只負責看結果</div></div>
+    <div class="status num" id="status">讀取中…</div>
+  </header>
+  <div class="feedmsg" id="errs"></div>
+  <div class="halt" id="halt" style="display:none"></div>
+  <div class="tabs" role="tablist" id="tabs">
+    <button role="tab" data-m="crypto">加密貨幣</button><button role="tab" data-m="tw">台股</button><button role="tab" data-m="fut">台指期</button>
+  </div>
+  <section class="summary" id="summary"></section>
+  <div class="grid">
+    <section class="panel">
+      <div class="watch" id="watch"></div>
+      <div class="symhead"><span class="name" id="symName"></span><span class="px num" id="symPx"></span><span class="num" id="symChg"></span></div>
+      <canvas id="cv"></canvas>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section class="panel eqbox"><h2>權益曲線</h2><canvas id="eq"></canvas><div class="legend" id="eqnote"></div>
+      <h2 style="margin-top:14px">策略設定 <a id="edit" class="btn sm" target="_blank" rel="noopener">到 GitHub 修改</a></h2><div class="tablebox cfg" id="cfg"></div></section>
+    <section class="panel wide"><h2>庫存</h2><div class="tablebox" id="pos"></div></section>
+    <section class="panel wide"><h2>成交紀錄</h2><div class="tablebox" id="trades"></div></section>
+  </div>
+  <p class="foot">成交以 K 棒收盤價加滑價模擬，停損停利用 K 棒高低點判斷；GitHub 的排程常會延遲數分鐘，實際市場還有排隊、漲跌停與流動性問題。結果僅供練習與驗證策略，不構成投資建議。</p>
+</div>
+<script src="engine/core.js"></script>
+<script>
+(function(){
+'use strict';
+const $=s=>document.querySelector(s);
+const MK={crypto:'加密貨幣',tw:'台股',fut:'台指期'}; const FUTM={TXF:200,MXF:50,TMF:10}; const TF={'5m':300,'15m':900,'30m':1800,'1h':3600};
+let S=null,C=null,market='crypto',sel={};
+try{const h=location.hash.slice(1); if(MK[h]) market=h;}catch(e){}
+const gh=(function(){const m=location.hostname.match(/^([^.]+)\.github\.io$/); const repo=location.pathname.split('/').filter(Boolean)[0]; return m&&repo?{owner:m[1],repo:repo}:null;})();
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nf=(n,dp)=>(n==null||!isFinite(n)?'—':n.toLocaleString('en-US',{minimumFractionDigits:dp,maximumFractionDigits:dp}));
+const pdp=(m,p)=>(m==='tw'?2:m==='fut'?0:p>=100?2:p>=1?4:6);
+const fpx=(m,p)=>(p==null?'—':nf(p,pdp(m,p)));
+const money=(m,n)=>(m==='crypto'?nf(n,2)+' USDT':'NT$ '+nf(n,0));
+const signed=(m,n)=>(n>0?'+':'')+(m==='crypto'?nf(n,2):nf(n,0));
+const cls=n=>(n>0?'up':n<0?'dn':'');
+const fqty=(m,n)=>(m==='crypto'?String(+(+n).toFixed(6)):nf(n,0));
+const tFmt=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',hour12:false});
+const dFmt=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'2-digit',day:'2-digit'});
+const dtFmt=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+const syms=m=>((C&&C.symbols)||[]).filter(s=>s.market===m);
+const mult=(m,id)=>(m==='fut'?(FUTM[id]||1):1);
+const nameOf=(m,id)=>{const q=S&&S.q&&S.q[id]; if(q&&q.name) return q.name; const s=syms(m).find(x=>x.id===id); return m==='crypto'?id.replace(/USDT$/,'')+'/USDT':(id+' '+((s&&s.name)||'')).trim();};
+const px=id=>(S&&S.q&&S.q[id]?S.q[id].last:null);
+const equity=m=>Core.equity(S.acct[m],m,px,id=>({mult:mult(m,id)}));
+const sName=s=>({ma:'均線交叉 '+(s.fast||5)+'/'+(s.slow||20),rsi:'RSI 超買超賣',kd:'KD 交叉',macd:'MACD 交叉',custom:'自訂條件'}[s.type||'ma']);
+const col=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function prep(cv){const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight; if(!W||!H) return null; cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H); g.font='11px '+(col('--mono')||'monospace'); g.textBaseline='middle'; return {g,W,H};}
+function msg(c,t){c.g.fillStyle=col('--muted'); c.g.textAlign='center'; c.g.font='13px '+(col('--sans')||'sans-serif'); c.g.fillText(t,c.W/2,c.H/2);}
+
+async function getJson(u){const r=await fetch(u,{cache:'no-store'}); if(!r.ok) throw new Error('HTTP '+r.status); return r.json();}
+async function load(){
+  try{ if(!C) C=await getJson('config.json?t='+Date.now()); }catch(e){ C={symbols:[]}; }
+  const srcs=[]; const qs=new URLSearchParams(location.search).get('src'); if(qs) srcs.push(qs);
+  if(gh) srcs.push('https://raw.githubusercontent.com/'+gh.owner+'/'+gh.repo+'/data/state.json?t='+Date.now());
+  srcs.push('data/state.json?t='+Date.now());
+  let ok=false; for(const u of srcs){ try{ const j=await getJson(u); if(j&&j.acct){S=j; ok=true; break;} }catch(e){} }
+  if(!ok&&!S){ $('#status').textContent='還沒有資料'; $('#status').className='status stale'; $('#errs').textContent='引擎還沒跑過第一次。請到 GitHub 的 Actions 頁面啟用排程，或手動執行一次「模擬交易」。'; return; }
+  render();
+}
+function render(){
+  if(!S) return; const m=market,a=S.acct[m]; const list=syms(m); if(!sel[m]||!list.some(s=>s.id===sel[m])) sel[m]=(list[0]||{}).id||Object.keys(a.pos)[0]||null; const id=sel[m];
+  document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.m===m?'true':'false'));
+  const age=(Date.now()-S.updated)/60000; const st=$('#status'); st.textContent='上次更新 '+dtFmt.format(S.updated)+'（'+(age<1?'剛剛':Math.round(age)+' 分鐘前')+'）· 已執行 '+S.runs+' 次'; st.className='status num'+(age>25?' stale':'');
+  const er=Object.keys(S.errors||{}).filter(k=>list.some(s=>s.id===k)).map(k=>k+'：'+S.errors[k]); const hb=$('#halt'); if(a.halt){hb.style.display=''; hb.textContent='回撤保護啟動：'+MK[m]+'帳戶在 '+dtFmt.format(a.halt.t)+' 從高點回落 '+nf(a.halt.dd*100,2)+'%，已平倉並暫停自動交易，預計 '+dtFmt.format(a.halt.until)+' 恢復。';} else hb.style.display='none';
+  $('#errs').textContent=(age>25?'超過 25 分鐘沒有更新，排程可能延遲或被停用。 ':'')+er.join('　');
+  const lim=C&&C.risk&&+C.risk.maxDrawdownPct||0; const e=equity(m),pnl=e-a.cash0,closed=a.trades.filter(t=>t.pnl!=null),wins=closed.filter(t=>t.pnl>0).length;
+  $('#summary').innerHTML='<div class="big"><div class="k">'+MK[m]+'帳戶權益</div><div class="v num">'+money(m,e)+'</div></div>'+
+   '<div><div class="k">總損益</div><div class="v num '+cls(pnl)+'">'+signed(m,pnl)+'（'+(pnl>0?'+':'')+nf(pnl/a.cash0*100,2)+'%）</div></div>'+
+   '<div><div class="k">'+(m==='fut'?'帳戶餘額':'現金')+'</div><div class="v num">'+money(m,a.cash)+'</div></div>'+
+   '<div><div class="k">已付手續費與稅</div><div class="v num">'+money(m,a.fees)+'</div></div>'+
+   '<div><div class="k">目前回撤</div><div class="v num '+(a.dd>0?'dn':'')+'">'+(a.dd>0?'-':'')+nf((a.dd||0)*100,2)+'%</div></div>'+
+   '<div><div class="k">最大回撤'+(lim?'（上限 '+lim+'%）':'')+'</div><div class="v num '+(a.maxDD>0?'dn':'')+'">'+(a.maxDD>0?'-':'')+nf((a.maxDD||0)*100,2)+'%</div></div>'+
+   '<div><div class="k">平倉次數 / 勝率</div><div class="v num">'+closed.length+' / '+(closed.length?nf(wins/closed.length*100,0)+'%':'—')+'</div></div>';
+  const chg=x=>{const q=S.q[x]; return q&&q.last!=null&&q.ref?(q.last-q.ref)/q.ref*100:null;};
+  $('#watch').innerHTML=list.map(s=>{const c=chg(s.id); return '<button type="button" class="chip" data-sym="'+esc(s.id)+'" aria-pressed="'+(id===s.id)+'"><b>'+esc(nameOf(m,s.id))+(s.on?'<span class="auto">自動</span>':'')+'</b><span class="num '+cls(c)+'">'+fpx(m,px(s.id))+(c==null?'':' '+(c>0?'+':'')+nf(c,2)+'%')+'</span></button>';}).join('')||'<span class="empty">config.json 裡沒有這個市場的商品</span>';
+  const q=id&&S.q[id],c=id?chg(id):null; $('#symName').textContent=id?nameOf(m,id):''; const pe=$('#symPx'); pe.textContent=fpx(m,q?q.last:null); pe.className='px num '+cls(c);
+  const ce=$('#symChg'); ce.className='num '+cls(c); ce.textContent=c==null?'':(c>0?'+':'')+nf(c,2)+'%'+(q&&q.t?'　報價時間 '+dtFmt.format(q.t):'');
+  const ids=Object.keys(a.pos);
+  $('#pos').innerHTML=!ids.length?'<div class="empty">目前沒有庫存</div>':'<table><thead><tr><th>商品</th><th>'+(m==='fut'?'口數':'數量')+'</th><th>均價</th><th>現價</th><th>未實現損益</th><th>報酬</th></tr></thead><tbody>'+ids.map(x=>{const p=a.pos[x],now=px(x),u=now==null?null:(now-p.avg)*p.qty*mult(m,x),r=now==null?null:(now-p.avg)/p.avg*100*Math.sign(p.qty); return '<tr><td>'+esc(nameOf(m,x))+(p.qty<0?' <span class="dn">空</span>':'')+'</td><td class="num">'+fqty(m,Math.abs(p.qty))+'</td><td class="num">'+fpx(m,p.avg)+'</td><td class="num">'+fpx(m,now)+'</td><td class="num '+cls(u)+'">'+(u==null?'—':signed(m,u))+'</td><td class="num '+cls(r)+'">'+(r==null?'—':(r>0?'+':'')+nf(r,2)+'%')+'</td></tr>';}).join('')+'</tbody></table>';
+  const tr=a.trades.slice(-30).reverse();
+  $('#trades').innerHTML=!tr.length?'<div class="empty">還沒有成交。策略出現訊號時會自動下單。</div>':'<table><thead><tr><th>時間</th><th class="l">商品</th><th>買賣</th><th>數量</th><th>成交價</th><th>費用與稅</th><th>損益</th><th class="l">原因</th></tr></thead><tbody>'+tr.map(t=>'<tr><td class="num">'+dtFmt.format(t.t)+'</td><td class="l">'+esc(t.name)+'</td><td class="side '+(t.side>0?'up':'dn')+'">'+(t.side>0?'買':'賣')+'</td><td class="num">'+fqty(m,t.qty)+'</td><td class="num">'+fpx(m,t.price)+'</td><td class="num">'+nf(t.fee+t.tax,m==='crypto'?2:0)+'</td><td class="num '+cls(t.pnl)+'">'+(t.pnl==null?'—':signed(m,t.pnl))+'</td><td class="l">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table>';
+  $('#cfg').innerHTML=!list.length?'<div class="empty">沒有商品</div>':'<table><thead><tr><th>商品</th><th class="l">策略</th><th>部位</th><th>停損/停利</th><th>狀態</th></tr></thead><tbody>'+list.map(s=>'<tr><td>'+esc(nameOf(m,s.id))+'</td><td class="l">'+sName(s)+'</td><td class="num">'+(m==='fut'?(s.lots||1)+' 口'+(s.dir==='both'?'・多空':''):(s.pct==null?20:s.pct)+'%'+(m==='tw'?(s.odd?'・零股':'・整張'):''))+'</td><td class="num">'+(s.sl==null?2:s.sl)+'% / '+(s.tp==null?4:s.tp)+'%</td><td><span class="tag'+(s.on?' on':'')+'">'+(s.on?'自動交易中':'只看盤')+'</span></td></tr>').join('')+'</tbody></table>';
+  const ed=$('#edit'); if(gh){ed.href='https://github.com/'+gh.owner+'/'+gh.repo+'/edit/main/config.json'; ed.style.display='';} else ed.style.display='none';
+  drawChart(); drawEq();
+}
+function drawChart(){
+  const c=prep($('#cv')); if(!c) return; const g=c.g,W=c.W,H=c.H,m=market,id=sel[m]; const bars=(id&&S.bars&&S.bars[id])||[];
+  if(!bars.length){ msg(c,m==='fut'?'期貨 K 線要等開盤後由每次報價累積':'還沒有 K 線資料'); $('#legend').innerHTML=''; return; }
+  const padR=78,padB=18,padT=10,cw=7,n=Math.max(1,Math.min(bars.length,Math.floor((W-padR)/cw))),s0=bars.length-n;
+  let hi=-Infinity,lo=Infinity; for(let i=s0;i<bars.length;i++){ if(bars[i].h>hi)hi=bars[i].h; if(bars[i].l<lo)lo=bars[i].l; }
+  if(hi===lo){hi+=hi*0.001||1; lo-=lo*0.001||1;} const pad=(hi-lo)*0.08; hi+=pad; lo-=pad;
+  const y=p=>padT+(hi-p)/(hi-lo)*(H-padT-padB),x=i=>(i-s0)*cw+cw/2;
+  g.strokeStyle=col('--line'); g.fillStyle=col('--muted'); g.lineWidth=1; g.textAlign='left';
+  for(let k=0;k<=4;k++){ const p=lo+(hi-lo)*k/4,yy=Math.round(y(p))+0.5; g.beginPath(); g.moveTo(0,yy); g.lineTo(W-padR,yy); g.stroke(); g.fillText(fpx(m,p),W-padR+6,yy); }
+  g.textAlign='center'; const step=Math.max(1,Math.floor(n/4)); for(let i=s0+Math.floor(step/2);i<bars.length;i+=step) g.fillText(tFmt.format(bars[i].t*1000),Math.min(Math.max(x(i),18),W-padR-18),H-padB/2);
+  const up=col('--up'),dn=col('--dn');
+  for(let i=s0;i<bars.length;i++){ const b=bars[i],cc=b.c>=b.o?up:dn,xx=Math.round(x(i))+0.5; g.strokeStyle=cc; g.fillStyle=cc; g.beginPath(); g.moveTo(xx,y(b.h)); g.lineTo(xx,y(b.l)); g.stroke(); const y1=y(Math.max(b.o,b.c)),y2=y(Math.min(b.o,b.c)); g.fillRect(xx-2.5,y1,5,Math.max(1,y2-y1)); }
+  const s=syms(m).find(z=>z.id===id)||{}; const f=(s.type||'ma')==='ma'?(+s.fast||5):5,sl=(s.type||'ma')==='ma'?(+s.slow||20):20; const closes=bars.map(b=>b.c); const lines=[[f,col('--accent')],[sl,col('--warn')]];
+  lines.forEach(L=>{const a=Core.sma(closes,L[0]); g.strokeStyle=L[1]; g.lineWidth=1.4; g.beginPath(); let on=false; for(let i=s0;i<bars.length;i++){ if(a[i]==null) continue; if(on) g.lineTo(x(i),y(a[i])); else {g.moveTo(x(i),y(a[i])); on=true;} } g.stroke();});
+  $('#legend').innerHTML='<span><i style="background:'+lines[0][1]+'"></i>MA'+f+'</span><span><i style="background:'+lines[1][1]+'"></i>MA'+sl+'</span><span class="up">▲ 買進</span><span class="dn">▼ 賣出</span><span>'+(S.tf||'5m').replace('m',' 分 K').replace('1h','60 分 K')+'，台北時間</span>';
+  const sec=TF[S.tf]||300,idx=new Map(); for(let i=s0;i<bars.length;i++) idx.set(bars[i].t,i);
+  S.acct[m].trades.forEach(t=>{ if(t.id!==id) return; const i=idx.get(Math.floor((t.t/1000-1)/sec)*sec); if(i==null) return; const b=bars[i],xx=x(i); g.fillStyle=t.side>0?up:dn; g.beginPath();
+    if(t.side>0){const yy=Math.min(y(b.l)+4,H-padB-8); g.moveTo(xx,yy); g.lineTo(xx-5,yy+8); g.lineTo(xx+5,yy+8);} else {const yy=Math.max(y(b.h)-4,9); g.moveTo(xx,yy); g.lineTo(xx-5,yy-8); g.lineTo(xx+5,yy-8);} g.closePath(); g.fill(); });
+  const p=S.acct[m].pos[id]; if(p&&p.avg<hi&&p.avg>lo){ g.strokeStyle=col('--ink'); g.setLineDash([4,4]); g.beginPath(); const yy=Math.round(y(p.avg))+0.5; g.moveTo(0,yy); g.lineTo(W-padR,yy); g.stroke(); g.setLineDash([]); }
+  const last=bars[bars.length-1],yl=y(last.c); g.fillStyle=last.c>=last.o?up:dn; g.fillRect(W-padR+2,yl-9,padR-4,18); g.fillStyle='#fff'; g.textAlign='left'; g.fillText(fpx(m,last.c),W-padR+6,yl);
+}
+function drawEq(){
+  const c=prep($('#eq')); if(!c) return; const g=c.g,W=c.W,H=c.H,m=market,a=S.acct[m],eq=a.eq||[];
+  if(eq.length<2){ msg(c,'累積幾次執行後會出現曲線'); $('#eqnote').textContent=''; return; }
+  const padR=78,padT=8,padB=8; let hi=a.cash0,lo=a.cash0; eq.forEach(p=>{ if(p[1]>hi)hi=p[1]; if(p[1]<lo)lo=p[1]; }); if(hi===lo){hi+=1;lo-=1;} const pd=(hi-lo)*0.1; hi+=pd; lo-=pd;
+  const t0=eq[0][0],t1=eq[eq.length-1][0]; const x=t=>(t-t0)/Math.max(1,t1-t0)*(W-padR-4)+2,y=v=>padT+(hi-v)/(hi-lo)*(H-padT-padB);
+  g.strokeStyle=col('--line'); g.setLineDash([3,3]); g.beginPath(); g.moveTo(0,y(a.cash0)); g.lineTo(W-padR,y(a.cash0)); g.stroke(); g.setLineDash([]);
+  const lastV=eq[eq.length-1][1],lc=lastV>=a.cash0?col('--up'):col('--dn');
+  g.beginPath(); eq.forEach((p,i)=>{ if(i) g.lineTo(x(p[0]),y(p[1])); else g.moveTo(x(p[0]),y(p[1])); }); g.strokeStyle=lc; g.lineWidth=1.6; g.stroke();
+  g.lineTo(x(t1),y(a.cash0)); g.lineTo(x(t0),y(a.cash0)); g.closePath(); g.globalAlpha=0.12; g.fillStyle=lc; g.fill(); g.globalAlpha=1;
+  g.beginPath(); g.arc(x(t1),y(lastV),3,0,Math.PI*2); g.fillStyle=lc; g.fill();
+  g.fillStyle=col('--muted'); g.textAlign='left'; g.fillText(nf(hi-pd,m==='crypto'?2:0),W-padR+6,y(hi-pd)); g.fillText(nf(lo+pd,m==='crypto'?2:0),W-padR+6,y(lo+pd));
+  $('#eqnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，虛線為起始資金 '+money(m,a.cash0);
+}
+document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} render();} else if(t.dataset.sym){sel[market]=t.dataset.sym; render();}});
+window.addEventListener('resize',()=>{ if(S){drawChart();drawEq();} });
+load(); setInterval(load,60000);
+})();
+</script>
+</body>
+</html>

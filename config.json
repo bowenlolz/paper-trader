@@ -1,0 +1,35 @@
+{
+  "tf": "15m",
+  "init": {
+    "crypto": 10000,
+    "tw": 1000000,
+    "fut": 1000000
+  },
+  "fees": {
+    "cryptoRate": 0.001,
+    "twRate": 0.001425,
+    "twDisc": 1,
+    "twMin": 20,
+    "twTax": 0.003,
+    "etfTax": 0.001,
+    "futFee": 50,
+    "futTaxRate": 2e-05
+  },
+  "slipBps": 2,
+  "margin": {
+    "TXF": 300000,
+    "MXF": 75000,
+    "TMF": 15000
+  },
+  "symbols": [
+    { "market": "crypto", "id": "BTCUSDT", "on": true, "type": "ma", "fast": 5, "slow": 20, "pct": 20, "sl": 2, "tp": 4 },
+    { "market": "crypto", "id": "ETHUSDT", "on": true, "type": "macd", "pct": 20, "sl": 2, "tp": 4 },
+    { "market": "tw", "id": "2330", "name": "台積電", "on": true, "type": "ma", "fast": 5, "slow": 20, "pct": 20, "odd": true, "sl": 1.5, "tp": 3 },
+    { "market": "tw", "id": "0050", "name": "元大台灣50", "on": true, "type": "kd", "kdLo": 20, "kdHi": 80, "pct": 20, "odd": true, "sl": 1.5, "tp": 3 },
+    { "market": "fut", "id": "TMF", "on": false, "type": "ma", "fast": 5, "slow": 20, "lots": 1, "dir": "long", "sl": 1, "tp": 2 }
+  ],
+  "risk": {
+    "maxDrawdownPct": 10,
+    "cooldownHours": 24
+  }
+}

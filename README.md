@@ -1,1 +1,51 @@
-# paper-trader
+# 模擬交易台（雲端版）
+
+用 GitHub Actions 每 5 分鐘跑一次的模擬（紙上）交易系統。行情是真的，資金是虛擬的。
+
+## 檔案
+
+- `config.json`：商品清單、策略、資金、手續費。**要調整策略就改這個檔**。
+- `engine/`：交易引擎（指標、訊號、模擬成交）。
+- `.github/workflows/trade.yml`：排程。
+- `index.html`：看盤頁面（GitHub Pages）。
+- `data` 分支的 `state.json`：帳戶、庫存、成交紀錄，由排程自動寫入。
+
+## 啟用步驟
+
+1. Repo 必須是 **Public**（私人 repo 的免費額度不夠每 5 分鐘跑一次，看盤頁也讀不到資料）。
+2. Settings → Actions → General → Workflow permissions 選 **Read and write permissions**。
+3. Actions 分頁 → 「模擬交易」→ Run workflow，手動跑第一次。
+4. Settings → Pages → Source 選 **Deploy from a branch**，分支 `main`、資料夾 `/ (root)`。
+5. 開 `https://<帳號>.github.io/<repo 名稱>/` 看結果。
+
+## config.json 每個商品可用的欄位
+
+| 欄位 | 說明 |
+|---|---|
+| `market` | `crypto`（Binance 交易對）、`tw`（台股代號）、`fut`（`TXF` 大台、`MXF` 小台、`TMF` 微台） |
+| `on` | `true` 才會自動交易，`false` 只看盤 |
+| `type` | `ma` 均線交叉、`kd`、`rsi`、`macd`、`custom` 自訂條件 |
+| `fast` / `slow` | 均線根數 |
+| `rsiN` / `rsiLo` / `rsiHi`、`kdLo` / `kdHi` | 指標參數 |
+| `pct` | 每次投入權益的百分比（加密貨幣、台股） |
+| `odd` | 台股 `true` 買零股、`false` 買整張 |
+| `lots` / `dir` | 期貨口數；`long` 只做多、`both` 多空都做 |
+| `sl` / `tp` | 停損、停利百分比，0 為不設 |
+
+## 回撤保護
+
+`config.json` 的 `risk`：
+
+- `maxDrawdownPct`：帳戶權益從最高點回落達這個百分比時，該市場全部平倉並暫停自動交易（0 為關閉）。
+- `cooldownHours`：暫停多久後自動恢復，恢復時以當下權益重新當作高點。
+
+三個市場各自計算。看盤頁會顯示目前回撤、最大回撤，以及保護是否啟動。
+
+最上層的 `tf` 是 K 線週期，可用 `5m`、`15m`、`30m`、`1h`。
+
+## 限制
+
+- GitHub 排程最短 5 分鐘，而且常延遲數分鐘，尖峰時可能跳過。引擎每次會補判斷漏掉的 K 棒，但做不到逐筆停損。
+- 台股 K 線來自 Yahoo 財經，可能有延遲；台指期沒有免費歷史 K 線，指標要等開盤後累積。
+- Repo 60 天沒有活動時，GitHub 會停用排程並寄信通知，到 Actions 頁面重新啟用即可。
+- 成交價是模擬值，結果僅供練習，不構成投資建議。
