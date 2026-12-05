@@ -135,7 +135,10 @@ a{color:var(--accent)}
     <section class="panel">
       <div class="watch" id="watch"></div>
       <div class="symhead"><span class="name" id="symName"></span><span class="px num" id="symPx"></span><span class="num" id="symChg"></span></div>
+      <div class="tabs" id="views" style="margin-bottom:8px"><button type="button" data-view="own" aria-selected="true">買賣點圖</button><button type="button" data-view="tv" aria-selected="false">TradingView 圖表</button></div>
       <canvas id="cv"></canvas>
+      <div id="tvbox" style="height:340px;display:none"></div>
+      <div class="legend" id="tvnote" style="display:none">TradingView 的免費圖表不會標出買賣點，報價可能有延遲；台股與台指期不一定顯示得出來。</div>
       <div class="legend" id="legend"></div>
     </section>
     <section class="panel eqbox"><h2>權益曲線</h2><canvas id="eq"></canvas><div class="legend" id="eqnote"></div>
@@ -212,7 +215,7 @@ function render(){
   $('#trades').innerHTML=!tr.length?'<div class="empty">還沒有成交。策略出現訊號時會自動下單。</div>':'<table><thead><tr><th>時間</th><th class="l">商品</th><th>買賣</th><th>數量</th><th>成交價</th><th>費用與稅</th><th>損益</th><th class="l">原因</th></tr></thead><tbody>'+tr.map(t=>'<tr><td class="num">'+dtFmt.format(t.t)+'</td><td class="l">'+esc(t.name)+'</td><td class="side '+(t.side>0?'up':'dn')+'">'+(t.side>0?'買':'賣')+'</td><td class="num">'+fqty(m,t.qty)+'</td><td class="num">'+fpx(m,t.price)+'</td><td class="num">'+nf(t.fee+t.tax,m==='crypto'?2:0)+'</td><td class="num '+cls(t.pnl)+'">'+(t.pnl==null?'—':signed(m,t.pnl))+'</td><td class="l">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table>';
   $('#cfg').innerHTML=!list.length?'<div class="empty">沒有商品</div>':'<table><thead><tr><th>商品</th><th class="l">策略</th><th>部位</th><th>停損/停利</th><th>狀態</th></tr></thead><tbody>'+list.map(s=>'<tr><td>'+esc(nameOf(m,s.id))+'</td><td class="l">'+sName(s)+'</td><td class="num">'+(m==='fut'?(s.lots||1)+' 口'+(s.dir==='both'?'・多空':''):(s.pct==null?20:s.pct)+'%'+(m==='tw'?(s.odd?'・零股':'・整張'):''))+'</td><td class="num">'+(s.sl==null?2:s.sl)+'% / '+(s.tp==null?4:s.tp)+'%</td><td><span class="tag'+(s.on?' on':'')+'">'+(s.on?'自動交易中':'只看盤')+'</span></td></tr>').join('')+'</tbody></table>';
   const ed=$('#edit'); if(gh){ed.href='https://github.com/'+gh.owner+'/'+gh.repo+'/edit/main/config.json'; ed.style.display='';} else ed.style.display='none';
-  drawChart(); drawEq();
+  showView(); drawChart(); drawEq();
 }
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
   return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
@@ -228,6 +231,18 @@ function renderBT(){
      r.rows.map(o=>'<tr><td>'+esc(o.label)+(o.current?' <span class="tag on">目前使用</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td><td class="num">'+nf(o.fees,0)+'</td></tr>').join('')+
      '<tr><td class="muted">同期間單純持有（全額）</td>'+pc(r.hold)+'<td colspan="5"></td></tr></tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
    '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數，回測不含回撤保護。</div>';
+}
+let view='own',tvKey='',tvLoad=null;
+function loadTv(){ return tvLoad||(tvLoad=new Promise((res,rej)=>{const s=document.createElement('script'); s.src='https://s3.tradingview.com/tv.js'; s.onload=res; s.onerror=()=>{tvLoad=null; rej(new Error('load'));}; document.head.appendChild(s);})); }
+function showView(){
+  document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-selected',b.dataset.view===view?'true':'false'));
+  const tv=view==='tv',box=$('#tvbox'); $('#cv').style.display=tv?'none':''; $('#legend').style.display=tv?'none':''; box.style.display=tv?'':'none'; $('#tvnote').style.display=tv?'':'none';
+  if(!tv) return; const m=market,id=sel[m]||((syms(m)[0]||{}).id); if(!id){ box.innerHTML='<div class="empty">這個市場沒有商品</div>'; return; }
+  const dark=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches,tf=(S&&S.tf)||(C&&C.tf)||'15m',key=[m,id,tf,dark].join('|'); if(key===tvKey) return; tvKey=key;
+  box.innerHTML='<div class="empty">載入 TradingView 圖表中…</div>';
+  loadTv().then(()=>{ if(tvKey!==key) return; if(!window.TradingView) throw new Error('missing'); box.innerHTML='<div id="tvin" style="height:100%"></div>';
+    new TradingView.widget({autosize:true,symbol:m==='crypto'?'BINANCE:'+id:m==='tw'?'TWSE:'+id:'TAIFEX:'+id+'1!',interval:{'5m':'5','15m':'15','30m':'30','1h':'60'}[tf]||'15',timezone:'Asia/Taipei',theme:dark?'dark':'light',style:'1',locale:'zh_TW',hide_side_toolbar:true,allow_symbol_change:false,container_id:'tvin'});
+  }).catch(()=>{ if(tvKey===key){ tvKey=''; box.innerHTML='<div class="empty">TradingView 圖表載入失敗，請稍後再試，或切回買賣點圖。</div>'; } });
 }
 function drawChart(){
   const c=prep($('#cv')); if(!c) return; const g=c.g,W=c.W,H=c.H,m=market,id=sel[m]; const bars=(id&&S.bars&&S.bars[id])||[];
@@ -263,7 +278,7 @@ function drawEq(){
   g.fillStyle=col('--muted'); g.textAlign='left'; g.fillText(nf(hi-pd,m==='crypto'?2:0),W-padR+6,y(hi-pd)); g.fillText(nf(lo+pd,m==='crypto'?2:0),W-padR+6,y(lo+pd));
   $('#eqnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，虛線為起始資金 '+money(m,a.cash0);
 }
-document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} render(); renderBT();} else if(t.dataset.sym){sel[market]=t.dataset.sym; render();}});
+document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} render(); renderBT();}  else if(t.dataset.view){view=t.dataset.view; if(S) render(); else showView();}});
 window.addEventListener('resize',()=>{ if(S){drawChart();drawEq();} });
 load(); setInterval(load,60000);
 })();
