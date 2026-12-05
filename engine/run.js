@@ -70,7 +70,11 @@ async function runOnce(opt) {
   const f = opt.fetch || fetch, cfg = opt.config, now = opt.now || Date.now(), nowSec = now / 1000;
   const tf = TF[cfg.tf] ? cfg.tf : '5m', sec = TF[tf];
   const S = opt.state && opt.state.acct ? opt.state : { acct: {}, sym: {}, q: {}, bars: {} };
-  for (const m of ['crypto', 'tw', 'fut']) if (!S.acct[m]) S.acct[m] = Core.newAccount(+cfg.init[m] || 0);
+  for (const m of ['crypto', 'tw', 'fut']) {
+    const a0 = S.acct[m], init = +cfg.init[m] || 0;
+    /* 還沒交易過的帳戶，起始資金跟著 config 走 */
+    if (!a0 || (!a0.trades.length && !Object.keys(a0.pos).length && a0.cash0 !== init)) S.acct[m] = Core.newAccount(init);
+  }
   S.sym = S.sym || {}; S.q = S.q || {}; S.bars = S.bars || {};
   if (S.tf && S.tf !== tf) { for (const id in S.sym) { S.sym[id].lastEval = null; S.sym[id].series = []; } }
   S.tf = tf; S.errors = {}; S.notes = {};
