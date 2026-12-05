@@ -31,8 +31,14 @@
       "slow": 20,
       "lots": 1,
       "dir": "both",
-      "sl": 1,
-      "tp": 2
+      "sl": 200,
+      "tp": 600,
+      "unit": "pts",
+      "trail": 300,
+      "dayLoss": 5000,
+      "dayTrades": 6,
+      "flat": false,
+      "night": true
     },
     {
       "market": "fut",
@@ -43,8 +49,14 @@
       "slow": 20,
       "lots": 1,
       "dir": "both",
-      "sl": 1,
-      "tp": 2
+      "sl": 200,
+      "tp": 600,
+      "unit": "pts",
+      "trail": 300,
+      "dayLoss": 5000,
+      "dayTrades": 6,
+      "flat": false,
+      "night": true
     },
     {
       "market": "fut",
@@ -55,8 +67,14 @@
       "slow": 20,
       "lots": 1,
       "dir": "both",
-      "sl": 1,
-      "tp": 2
+      "sl": 200,
+      "tp": 600,
+      "unit": "pts",
+      "trail": 300,
+      "dayLoss": 5000,
+      "dayTrades": 6,
+      "flat": false,
+      "night": true
     },
     {
       "market": "crypto",

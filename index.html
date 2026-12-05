@@ -149,6 +149,11 @@ a{color:var(--accent)}
     <section class="panel eqbox"><h2>權益曲線</h2><canvas id="eq"></canvas><div class="legend" id="eqnote"></div>
       <h2 style="margin-top:14px">自動操盤設定 <a id="edit" class="btn sm" target="_blank" rel="noopener">直接改檔案</a></h2><div class="cfg" id="cfg"></div></section>
     <section class="panel wide"><h2>庫存</h2><div class="tablebox" id="pos"></div></section>
+    <section class="panel wide"><h2>最近事件 <span class="tag" id="ntag">通知未設定</span></h2><div id="evlog"></div>
+      <details class="cfg" style="font-size:13px"><summary style="cursor:pointer;color:var(--accent)">設定手機通知（Discord 或 Telegram）</summary>
+        <p style="margin:6px 0"><b>Discord（較簡單）</b></p><ol><li>在自己的 Discord 伺服器開一個頻道，進頻道設定 → 整合 → Webhook → 新 Webhook → 複製 Webhook 網址</li><li>用瀏覽器開 <a id="seclink" target="_blank" rel="noopener">repo 的 Secrets 設定頁</a>，按 New repository secret</li><li>Name 填 <code>DISCORD_WEBHOOK_URL</code>，Secret 貼上網址，儲存</li></ol>
+        <p style="margin:6px 0"><b>Telegram</b></p><ol><li>找 @BotFather 建立機器人，取得 token；先傳一則訊息給你的機器人</li><li>同一個 Secrets 頁新增 <code>TELEGRAM_BOT_TOKEN</code> 與 <code>TELEGRAM_CHAT_ID</code>（你的聊天 ID）</li></ol>
+        <div class="muted" style="font-size:12px">設定後下一次執行會先傳一則「通知已連線」。會通知的事：成交、停損停利、單日上限、回撤保護、換月、排程中斷、行情連續失敗。網址和 token 不要貼在 config.json 或聊天裡。</div></details></section>
     <section class="panel wide"><h2>成交紀錄</h2><div class="tablebox" id="trades"></div></section>
     <section class="panel wide"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
   </div>
@@ -220,12 +225,15 @@ function render(){
   const tr=a.trades.slice(-30).reverse();
   $('#trades').innerHTML=!tr.length?'<div class="empty">還沒有成交。策略出現訊號時會自動下單。</div>':'<table><thead><tr><th>時間</th><th class="l">商品</th><th>買賣</th><th>數量</th><th>成交價</th><th>費用與稅</th><th>損益</th><th class="l">原因</th></tr></thead><tbody>'+tr.map(t=>'<tr><td class="num">'+dtFmt.format(t.t)+'</td><td class="l">'+esc(t.name)+'</td><td class="side '+(t.side>0?'up':'dn')+'">'+(t.side>0?'買':'賣')+'</td><td class="num">'+fqty(m,t.qty)+'</td><td class="num">'+fpx(m,t.price)+'</td><td class="num">'+nf(t.fee+t.tax,m==='crypto'?2:0)+'</td><td class="num '+cls(t.pnl)+'">'+(t.pnl==null?'—':signed(m,t.pnl))+'</td><td class="l">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table>';
   const ed=$('#edit'); if(gh){ed.href='https://github.com/'+gh.owner+'/'+gh.repo+'/edit/main/config.json'; ed.style.display='';} else ed.style.display='none';
+  const lg=(S.log||[]).slice(-12).reverse(); $('#evlog').innerHTML=lg.length?'<table><tbody>'+lg.map(x=>'<tr><td class="num" style="width:1%">'+dtFmt.format(x.t)+'</td><td class="l" style="white-space:normal">'+esc(x.text)+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">還沒有事件。成交、風控觸發、換月或異常都會記在這裡。</div>';
+  const nt=$('#ntag'),nn=S.notify||{},on=nn.discord||nn.telegram; nt.textContent=on?'通知已啟用：'+[nn.discord?'Discord':'',nn.telegram?'Telegram':''].filter(Boolean).join('、'):'通知未設定'; nt.className='tag'+(on?' on':'');
+  const sl=$('#seclink'); if(gh) sl.href='https://github.com/'+gh.owner+'/'+gh.repo+'/settings/secrets/actions';
   showView(); drawChart(); drawEq();
 }
 let toastT=null; function toast(t){const e=$('#toast'); e.textContent=t; e.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>e.classList.remove('show'),3600);}
 const FUTN={TMF:'微型臺指（微台）',MXF:'小型臺指（小台）',TXF:'臺指期（大台）'};
 const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉']];
-const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false};
+const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true};
 const getTok=()=>{try{return localStorage.getItem('pt.token')||'';}catch(e){return '';}};
 function renderCfg(){
   const box=$('#cfg'); if(!box||!E) return; const m=market; E.symbols=E.symbols||[]; E.risk=E.risk||{maxDrawdownPct:10,cooldownHours:24};
@@ -242,7 +250,13 @@ function renderCfg(){
     if(t==='kd') h+=row(i,'kdLo','低檔區 / 高檔區',num(i,'kdLo',v(s,'kdLo'))+num(i,'kdHi',v(s,'kdHi')));
     if(m==='fut') h+=row(i,'lots','口數 / 方向',num(i,'lots',v(s,'lots'))+pick(i,'dir',[['long','只做多'],['both','多空都做']],v(s,'dir')));
     else h+=row(i,'pct','每次投入權益 %',num(i,'pct',v(s,'pct'))+(m==='tw'?pick(i,'odd',[['true','零股'],['false','整張']],String(v(s,'odd'))):''));
-    h+=row(i,'sl','停損 / 停利 %（0 為不設）',num(i,'sl',v(s,'sl'),0.1)+num(i,'tp',v(s,'tp'),0.1));
+    const pts=m==='fut'&&v(s,'unit')==='pts',u=pts?'點':'%',st=pts?1:0.1;
+    if(m==='fut') h+=row(i,'unit','停損停利的單位',pick(i,'unit',[['pts','點數'],['pct','百分比']],v(s,'unit')));
+    h+=row(i,'sl','停損 / 停利（'+u+'，0 為不設）',num(i,'sl',v(s,'sl'),st)+num(i,'tp',v(s,'tp'),st));
+    h+=row(i,'trail','移動停利距離（'+u+'，0 為不設）',num(i,'trail',v(s,'trail'),st));
+    if(m==='fut'){ h+=row(i,'dayLoss','單日虧損上限 NT$ / 單日進場次數',num(i,'dayLoss',v(s,'dayLoss'),500)+num(i,'dayTrades',v(s,'dayTrades')));
+      h+=row(i,'night','交易時段',pick(i,'night',[['true','日盤＋夜盤'],['false','只做日盤']],String(v(s,'night'))));
+      h+=row(i,'flat','每盤收盤前平倉',pick(i,'flat',[['false','否，可以留倉'],['true','是，不留倉']],String(v(s,'flat')))); }
     return h+'</div>'; }).join('');
   const have=E.symbols.filter(s=>s.market===m).map(s=>s.id), futLeft=Object.keys(FUTN).filter(k=>have.indexOf(k)<0);
   const add=m==='fut'?(futLeft.length?'<form class="addrow" id="addsymf"><select id="addsym" aria-label="加入期貨商品">'+futLeft.map(k=>'<option value="'+k+'">'+FUTN[k]+'</option>').join('')+'</select><button class="btn" type="submit">加入</button></form>':''):
@@ -336,8 +350,8 @@ document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t)
 document.addEventListener('change',e=>{ const t=e.target; if(!E) return;
   if(t.dataset.r){ E.risk[t.dataset.r]=parseFloat(t.value)||0; return markDirty(); }
   if(!t.dataset.f) return; const card=t.closest('.sym'); if(!card) return; const s=E.symbols[+card.dataset.i]; if(!s) return; const k=t.dataset.f;
-  let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value; if(k==='odd') val=val==='true'; if(['fast','slow','lots'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
-  s[k]=val; markDirty(); if(k==='type'||k==='on') renderCfg(); });
+  let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value; if(k==='odd'||k==='flat'||k==='night') val=val==='true'; if(['fast','slow','lots'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
+  if(k==='unit'&&s.unit!==val){ s.sl=0; s.tp=0; s.trail=0; toast('單位已切換，請重新填停損停利'); } s[k]=val; markDirty(); if(k==='type'||k==='on'||k==='unit') renderCfg(); });
 document.addEventListener('submit',e=>{ if(e.target.id!=='addsymf') return; e.preventDefault(); const m=market; let v=String($('#addsym').value||'').trim().toUpperCase(); if(!v) return;
   if(m==='crypto'){ v=v.replace(/[^A-Z0-9]/g,''); if(!/(USDT|USDC)$/.test(v)) v+='USDT'; } else if(m==='tw'&&!/^[0-9A-Z]{4,6}$/.test(v)) return toast('請輸入 4 到 6 碼的股票代號');
   if(E.symbols.some(s=>s.market===m&&s.id===v)) return toast('這個標的已經在清單裡');

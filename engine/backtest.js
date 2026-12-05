@@ -3,7 +3,7 @@
 const fs = require('fs');
 const Core = require('./core.js');
 const path = require('path');
-const { twBars, getJson, TF, DEF, FUT } = require('./run.js');
+const { twBars, getJson, TF, DEF, FUT, makeTrader } = require('./run.js');
 const DAYS = 60, WIN = 300, WARM = 60;
 const LABEL = s => ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, kd: 'KD 交叉', rsi: 'RSI 超買超賣', macd: 'MACD 交叉', custom: '自訂條件' }[s.type]);
 
@@ -26,42 +26,14 @@ async function cryptoHist(f, id, tf, sec) {
 }
 
 function simulate(bars, s0, m, cfg, sec) {
-  const s = Object.assign({}, DEF, s0), id = s.id, isFut = m === 'fut', both = isFut && s.dir === 'both';
-  const sp = isFut ? { id, market: m, name: id, mult: FUT[id].mult, short: true, margin: +cfg.margin[id] || 0 } : { id, market: m, name: id, mult: 1, short: false, etf: /^00/.test(id) };
-  const a = Core.newAccount(+cfg.init[m] || 0), slip = (+cfg.slipBps || 0) / 10000;
-  let last = null, cool = 0, peak = a.cash0, maxDD = 0; const eq = [];
-  const equity = () => Core.equity(a, m, () => last, () => sp);
-  const order = (side, qty, price, t, reason) => {
-    let fill = price * (1 + side * slip); if (isFut) fill = side > 0 ? Math.ceil(fill) : Math.floor(fill); else if (m === 'tw') fill = Math.round(fill * 100) / 100;
-    return Core.execute(a, sp, side, qty, fill, t * 1000, reason, cfg.fees).ok;
-  };
-  const size = price => {
-    if (isFut) return Math.max(1, Math.floor(+s.lots || 1));
-    const budget = Math.min(equity() * (+s.pct || 0) / 100, a.cash * 0.995); if (budget <= 0) return 0;
-    return m === 'crypto' ? Math.floor(budget / price * 1e6) / 1e6 : Math.floor(budget / price / (s.odd ? 1 : 1000)) * (s.odd ? 1 : 1000);
-  };
+  const s = Object.assign({}, DEF, s0), id = s.id;
+  const S = { acct: {}, sym: {}, q: {}, errors: {}, events: [] }; S.acct[m] = Core.newAccount(+cfg.init[m] || 0);
+  const byId = {}; byId[id] = s; const T = makeTrader(cfg, S, sec, byId), a = S.acct[m], ss = S.sym[id] = {};
+  let peak = a.cash0, maxDD = 0; const eq = [];
   for (let i = WARM; i < bars.length; i++) {
-    const b = bars[i], p = a.pos[id];
-    if (p) {
-      const d = Math.sign(p.qty), q = Math.abs(p.qty);
-      const stop = +s.sl > 0 ? p.avg * (1 - d * s.sl / 100) : null, take = +s.tp > 0 ? p.avg * (1 + d * s.tp / 100) : null;
-      const hitStop = stop != null && (d > 0 ? b.l <= stop : b.h >= stop), hitTake = take != null && (d > 0 ? b.h >= take : b.l <= take);
-      if (hitStop) { if (order(-d, q, d > 0 ? Math.min(b.o, stop) : Math.max(b.o, stop), b.t + sec, '停損')) cool = b.t + 5 * sec; }
-      else if (hitTake) order(-d, q, d > 0 ? Math.max(b.o, take) : Math.min(b.o, take), b.t + sec, '停利');
-    }
-    last = b.c;
-    if (b.t >= cool) {
-      const lo = Math.max(0, i - WIN + 1), win = bars.slice(lo, i + 1), sig = Core.signal(win, win.length - 1, s, null);
-      let qty = a.pos[id] ? a.pos[id].qty : 0;
-      if (sig === 'buy') {
-        if (qty < 0 && order(1, -qty, b.c, b.t + sec, '回補')) qty = 0;
-        if (qty === 0) { const n = size(b.c); if (n > 0) order(1, n, b.c, b.t + sec, '買進'); }
-      } else if (sig === 'sell') {
-        if (qty > 0 && order(-1, qty, b.c, b.t + sec, '賣出')) qty = 0;
-        if (qty === 0 && both) order(-1, size(b.c), b.c, b.t + sec, '放空');
-      }
-    }
-    const e = equity(); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
+    const lo = Math.max(0, i - WIN + 1), win = bars.slice(lo, i + 1);
+    T.stepBar(m, s, ss, win, win.length - 1, null);
+    const e = T.equity(m); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
   }
   const closed = a.trades.filter(t => t.pnl != null), wins = closed.filter(t => t.pnl > 0);
   const gain = wins.reduce((x, t) => x + t.pnl, 0), loss = closed.filter(t => t.pnl <= 0).reduce((x, t) => x - t.pnl, 0);
@@ -90,7 +62,7 @@ async function backtest(opt) {
       const cur = Object.assign({}, DEF, s), rows = [Object.assign(simulate(bars, cur, s.market, cfg, sec), { current: true })];
       for (const type of ['ma', 'kd', 'rsi', 'macd']) {
         if (type === cur.type) continue;
-        const alt = Object.assign({}, DEF, { id: s.id, type, pct: cur.pct, sl: cur.sl, tp: cur.tp, odd: cur.odd, lots: cur.lots, dir: cur.dir });
+        const alt = Object.assign({}, cur, { type, fast: DEF.fast, slow: DEF.slow, rsiN: DEF.rsiN, rsiLo: DEF.rsiLo, rsiHi: DEF.rsiHi, kdLo: DEF.kdLo, kdHi: DEF.kdHi });
         const r = simulate(bars, alt, s.market, cfg, sec); delete r.curve; rows.push(r);
       }
       const first = bars[WARM].c, lastC = bars[bars.length - 1].c;
