@@ -63,7 +63,33 @@ async function futQuote(f, id, sess) {
   const list = (j && j.RtData && j.RtData.QuoteList) || [];
   const row = list.find(r => r.SymbolID && r.SymbolID.indexOf(id) === 0 && /-[FM]$/.test(r.SymbolID) && r.SymbolID.indexOf('/') < 0 && num(r.CLastPrice) != null);
   if (!row) throw new Error('期交所沒有回傳 ' + id + ' 報價');
-  return { price: num(row.CLastPrice), cum: num(row.CTotalVolume), ref: num(row.CRefPrice), contract: row.DispCName || row.SymbolID };
+  return { price: num(row.CLastPrice), cum: num(row.CTotalVolume), ref: num(row.CRefPrice), contract: row.DispCName || row.SymbolID, sid: row.SymbolID };
+}
+/* 期交所走勢圖資料：當盤每一分鐘的開高低收量。T 是該分鐘的結束時間（HHMMSS，台北時間） */
+async function futChart(f, sid) {
+  const j = await getJson(f, 'https://mis.taifex.com.tw/futures/api/getChartData1M', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, UA), body: JSON.stringify({ SymbolID: sid }) });
+  const rt = j && j.RtData; if (!rt || !Array.isArray(rt.Ticks)) throw new Error('期交所沒有回傳 ' + sid + ' 走勢資料');
+  return rt;
+}
+function futBars(rt, sec, nowSec) {
+  const d = String((rt.Quote && rt.Quote.CDate) || ''); if (!/^\d{8}$/.test(d) || !rt.Ticks.length) return [];
+  const night = /-M$/.test(rt.SymbolID || '');
+  const base = Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000 - 8 * 3600;
+  const map = new Map();
+  for (const k of rt.Ticks) {
+    const tt = String(k[0]); let mins = (+tt.slice(0, 2)) * 60 + (+tt.slice(2, 4)); if (night && mins <= 15 * 60) mins += 1440;
+    const o = num(k[1]), h = num(k[2]), l = num(k[3]), c = num(k[4]); if (o == null || h == null || l == null || c == null) continue;
+    const start = base + (mins - 1) * 60, t = start - start % sec, b = map.get(t);
+    if (!b) map.set(t, { t, o, h, l, c, v: num(k[5]) || 0 }); else { if (h > b.h) b.h = h; if (l < b.l) b.l = l; b.c = c; b.v += num(k[5]) || 0; }
+  }
+  let bars = Array.from(map.values()).sort((a, b) => a.t - b.t);
+  /* 日期歸屬若與假設不同（K 棒落在未來），整批往前一天 */
+  if (bars.length && bars[bars.length - 1].t > nowSec + 600) bars.forEach(b => { b.t -= 86400; });
+  return bars;
+}
+function mergeBars(lists, cap) {
+  const map = new Map(); lists.forEach(l => (l || []).forEach(b => map.set(b.t, b)));
+  return Array.from(map.values()).sort((a, b) => a.t - b.t).slice(-cap);
 }
 
 async function runOnce(opt) {
@@ -142,17 +168,19 @@ async function runOnce(opt) {
   for (const s of syms) {
     const m = s.market, id = s.id; const ss = S.sym[id] || (S.sym[id] = {});
     try {
+      let bars, ref = null, fq = null, sess = null;
       if (m === 'fut') {
-        const sess = futSession(now); const qv = await futQuote(f, id, sess); const prev = S.q[id] || {};
-        const changed = prev.last !== qv.price || ss.cum !== qv.cum; ss.cum = qv.cum;
-        S.q[id] = { last: qv.price, ref: qv.ref, t: changed ? now : (prev.t || now), name: FUT[id].name + '（' + qv.contract + '）', live: !!sess && changed };
-        ss.series = ss.series || [];
-        if (sess && changed) accum(m, s, ss, qv.price, qv.ref);
-        S.bars[id] = ss.series.slice(-150);
-        continue;
+        sess = futSession(now);
+        const day = await futQuote(f, id, '0'); let night = null; try { night = await futQuote(f, id, '1'); } catch (e) {}
+        const tp = new Date(now + 8 * 3600e3), hm = tp.getUTCHours() * 60 + tp.getUTCMinutes(), wd = tp.getUTCDay();
+        const gap = wd >= 1 && wd <= 5 && hm > 825 && hm < 900;
+        fq = sess === '0' || gap || !night ? day : night; ref = fq.ref;
+        const lists = [ss.series || []];
+        for (const qv of [day, night]) { if (!qv) continue; try { lists.push(futBars(await futChart(f, qv.sid), sec, nowSec)); } catch (e) { if (qv === fq) throw e; } }
+        bars = mergeBars(lists, 600);
+        if (!bars.length) throw new Error('期交所沒有 K 線資料');
       }
-      let bars, ref = null;
-      if (m === 'crypto') { bars = await cryptoBars(f, id, tf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / sec))]; ref = back ? back.o : null; }
+      else if (m === 'crypto') { bars = await cryptoBars(f, id, tf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / sec))]; ref = back ? back.o : null; }
       else {
         let r = null; try { r = await twBars(f, id, tf, sec); } catch (e) { ss.histErr = String((e && e.message) || e); }
         if (r) { bars = r.bars; ref = r.ref; ss.seed = true; }
@@ -181,6 +209,10 @@ async function runOnce(opt) {
       S.q[id] = { last: L.c, ref, t: (L.t + sec) * 1000 > now ? now : (L.t + sec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * sec * 1000 + 1500000 };
       S.bars[id] = bars.slice(-150).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c }));
       if (m === 'tw') ss.series = bars.slice(-300).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: 0 }));
+      if (m === 'fut') {
+        ss.series = bars.map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
+        S.q[id] = { last: fq.price, ref: fq.ref, t: (L.t + sec) * 1000 > now ? now : (L.t + sec) * 1000, name: FUT[id].name + '（' + fq.contract + '）', live: !!sess && now - L.t * 1000 < sec * 1000 + 20 * 60000 };
+      }
     } catch (e) { S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e); }
   }
   /* 回撤保護：權益從最高點回落超過上限時，平倉並暫停該市場的自動交易 */
@@ -200,10 +232,11 @@ async function runOnce(opt) {
     if (a.eq.length > 3000) a.eq.splice(0, a.eq.length - 3000);
   }
   for (const id in S.bars) if (!byId[id]) { delete S.bars[id]; }
+  S.src = { fut: '期交所行情資訊網 1 分 K', tw: '證交所基本市況報導', crypto: 'Binance' };
   S.updated = now; S.runs = (S.runs || 0) + 1;
   return S;
 }
-module.exports = { runOnce, twBars, getJson, TF, DEF };
+module.exports = { runOnce, twBars, getJson, TF, DEF, futBars, FUT };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';
@@ -211,6 +244,18 @@ if (require.main === module) {
   let state = null; try { state = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (e) {}
   runOnce({ config: cfg, state }).then(S => {
     fs.writeFileSync(out, JSON.stringify(S));
+    /* 期貨沒有免費歷史 K 線，所以把每天抓到的 K 棒存檔，供回測使用（累積到一定數量才寫檔，避免檔案頻繁變動） */
+    try {
+      const hp = require('path').join(require('path').dirname(out), 'hist.json'); let H = null; try { H = JSON.parse(fs.readFileSync(hp, 'utf8')); } catch (e) {}
+      if (!H || H.tf !== S.tf) H = { tf: S.tf, bars: {} };
+      const sec = TF[S.tf], nowSec = Date.now() / 1000; let added = 0, fresh = !fs.existsSync(hp);
+      (cfg.symbols || []).filter(x => x.market === 'fut').forEach(x => {
+        const ser = (S.sym[x.id] && S.sym[x.id].series) || [], arr = H.bars[x.id] || (H.bars[x.id] = []), lastT = arr.length ? arr[arr.length - 1][0] : 0;
+        ser.forEach(b => { if (b.t > lastT && b.t + sec <= nowSec) { arr.push([b.t, b.o, b.h, b.l, b.c]); added++; } });
+        if (arr.length > 12000) arr.splice(0, arr.length - 12000);
+      });
+      if (added && (fresh || added >= 20 * Math.max(1, (cfg.symbols || []).filter(x => x.market === 'fut').length))) { fs.writeFileSync(hp, JSON.stringify(H)); }
+    } catch (e) { console.error('hist', e.message); }
     const errs = Object.keys(S.errors); console.log('完成第 ' + S.runs + ' 次執行' + (errs.length ? '，有問題的商品：' + errs.map(k => k + ' ' + S.errors[k]).join('；') : ''));
   }).catch(e => { console.error(e); process.exit(1); });
 }

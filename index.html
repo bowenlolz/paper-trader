@@ -200,7 +200,7 @@ async function load(){
 function render(){
   if(!S) return; const m=market,a=S.acct[m]; const list=syms(m); if(!sel[m]||!list.some(s=>s.id===sel[m])) sel[m]=(list[0]||{}).id||Object.keys(a.pos)[0]||null; const id=sel[m];
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.m===m?'true':'false'));
-  const age=(Date.now()-S.updated)/60000; const st=$('#status'); st.textContent='上次更新 '+dtFmt.format(S.updated)+'（'+(age<1?'剛剛':Math.round(age)+' 分鐘前')+'）· 已執行 '+S.runs+' 次'; st.className='status num'+(age>25?' stale':'');
+  const age=(Date.now()-S.updated)/60000; const st=$('#status'); st.textContent='上次更新 '+dtFmt.format(S.updated)+'（'+(age<1?'剛剛':Math.round(age)+' 分鐘前')+'）· 已執行 '+S.runs+' 次'+(S.src&&S.src[m]?' · 行情來源：'+S.src[m]:''); st.className='status num'+(age>25?' stale':'');
   const er=Object.keys(S.errors||{}).filter(k=>list.some(s=>s.id===k)).map(k=>k+'：'+S.errors[k]); Object.keys(S.notes||{}).filter(k=>list.some(s=>s.id===k)&&!(S.errors||{})[k]).slice(0,1).forEach(k=>er.push('台股'+S.notes[k].replace(/（.*?）/,'')+'，指標要等開盤後累積約 20 根 K 棒才會運作')); const hb=$('#halt'); if(a.halt){hb.style.display=''; hb.textContent='回撤保護啟動：'+MK[m]+'帳戶在 '+dtFmt.format(a.halt.t)+' 從高點回落 '+nf(a.halt.dd*100,2)+'%，已平倉並暫停自動交易，預計 '+dtFmt.format(a.halt.until)+' 恢復。';} else hb.style.display='none';
   $('#errs').textContent=(age>25?'超過 25 分鐘沒有更新，排程可能延遲或被停用。 ':'')+er.join('　');
   const lim=C&&C.risk&&+C.risk.maxDrawdownPct||0; const e=equity(m),pnl=e-a.cash0,closed=a.trades.filter(t=>t.pnl!=null),wins=closed.filter(t=>t.pnl>0).length;
@@ -278,10 +278,10 @@ function renderBT(){
   const rs=BT.results.filter(r=>r.market===market);
   box.innerHTML=(rs.map(r=>{ if(r.error) return '<div class="empty"><b>'+esc(r.id)+'</b>　'+esc(r.error)+'</div>';
     const cur=r.rows[0];
-    return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:10px 0 4px"><b>'+esc(nameOf(market,r.id))+'</b><span class="muted" style="font-size:12px">'+dFmt.format(r.from*1000)+' 到 '+dFmt.format(r.to*1000)+'，'+r.bars+' 根 K 棒，每次投入 '+r.pct+'%</span>'+spark(cur.curve)+'</div>'+
+    return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:10px 0 4px"><b>'+esc(nameOf(market,r.id))+'</b><span class="muted" style="font-size:12px">'+dFmt.format(r.from*1000)+' 到 '+dFmt.format(r.to*1000)+'，'+r.bars+' 根 K 棒，'+(r.lots?'每次 '+r.lots+' 口':'每次投入 '+r.pct+'%')+'</span>'+spark(cur.curve)+'</div>'+
      '<div class="tablebox"><table><thead><tr><th>策略</th><th>帳戶報酬</th><th>最大回撤</th><th>平倉次數</th><th>勝率</th><th>獲利因子</th><th>費用與稅</th></tr></thead><tbody>'+
      r.rows.map(o=>'<tr><td>'+esc(o.label)+(o.current?' <span class="tag on">目前使用</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td><td class="num">'+nf(o.fees,0)+'</td></tr>').join('')+
-     '<tr><td class="muted">同期間單純持有（全額）</td>'+pc(r.hold)+'<td colspan="5"></td></tr></tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
+     '<tr><td class="muted">'+(r.lots?'同期間指數漲跌':'同期間單純持有（全額）')+'</td>'+pc(r.hold)+'<td colspan="5"></td></tr></tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
    '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數，回測不含回撤保護。</div>';
 }
 let view='own',tvKey='',tvLoad=null;
@@ -298,7 +298,7 @@ function showView(){
 }
 function drawChart(){
   const c=prep($('#cv')); if(!c) return; const g=c.g,W=c.W,H=c.H,m=market,id=sel[m]; const bars=(id&&S.bars&&S.bars[id])||[];
-  if(!bars.length){ msg(c,m==='fut'?'期貨 K 線要等開盤後由每次報價累積':'還沒有 K 線資料'); $('#legend').innerHTML=''; return; }
+  if(!bars.length){ msg(c,'還沒有 K 線資料'); $('#legend').innerHTML=''; return; }
   const padR=78,padB=18,padT=10,cw=7,n=Math.max(1,Math.min(bars.length,Math.floor((W-padR)/cw))),s0=bars.length-n;
   let hi=-Infinity,lo=Infinity; for(let i=s0;i<bars.length;i++){ if(bars[i].h>hi)hi=bars[i].h; if(bars[i].l<lo)lo=bars[i].l; }
   if(hi===lo){hi+=hi*0.001||1; lo-=lo*0.001||1;} const pad=(hi-lo)*0.08; hi+=pad; lo-=pad;
