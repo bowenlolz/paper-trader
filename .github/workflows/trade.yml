@@ -31,6 +31,6 @@ jobs:
       - name: 存回帳戶狀態
         run: |
           cd data-out
-          git add state.json
+          git add -A
           git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "state $(date -u +%FT%TZ)" || exit 0
           git push --quiet origin data
