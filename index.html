@@ -142,6 +142,7 @@ a{color:var(--accent)}
       <h2 style="margin-top:14px">策略設定 <a id="edit" class="btn sm" target="_blank" rel="noopener">到 GitHub 修改</a></h2><div class="tablebox cfg" id="cfg"></div></section>
     <section class="panel wide"><h2>庫存</h2><div class="tablebox" id="pos"></div></section>
     <section class="panel wide"><h2>成交紀錄</h2><div class="tablebox" id="trades"></div></section>
+    <section class="panel wide"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
   </div>
   <p class="foot">成交以 K 棒收盤價加滑價模擬，停損停利用 K 棒高低點判斷；GitHub 的排程常會延遲數分鐘，實際市場還有排隊、漲跌停與流動性問題。結果僅供練習與驗證策略，不構成投資建議。</p>
 </div>
@@ -151,7 +152,7 @@ a{color:var(--accent)}
 'use strict';
 const $=s=>document.querySelector(s);
 const MK={crypto:'加密貨幣',tw:'台股',fut:'台指期'}; const FUTM={TXF:200,MXF:50,TMF:10}; const TF={'5m':300,'15m':900,'30m':1800,'1h':3600};
-let S=null,C=null,market='crypto',sel={};
+let S=null,C=null,BT=null,market='crypto',sel={};
 try{const h=location.hash.slice(1); if(MK[h]) market=h;}catch(e){}
 const gh=(function(){const m=location.hostname.match(/^([^.]+)\.github\.io$/); const repo=location.pathname.split('/').filter(Boolean)[0]; return m&&repo?{owner:m[1],repo:repo}:null;})();
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -182,6 +183,8 @@ async function load(){
   if(gh) srcs.push('https://raw.githubusercontent.com/'+gh.owner+'/'+gh.repo+'/data/state.json?t='+Date.now());
   srcs.push('data/state.json?t='+Date.now());
   let ok=false; for(const u of srcs){ try{ const j=await getJson(u); if(j&&j.acct){S=j; ok=true; break;} }catch(e){} }
+  for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','backtest.json')); if(j&&j.results){BT=j; break;} }catch(e){} }
+  renderBT();
   if(!ok&&!S){ $('#status').textContent='還沒有資料'; $('#status').className='status stale'; $('#errs').textContent='引擎還沒跑過第一次。請到 GitHub 的 Actions 頁面啟用排程，或手動執行一次「模擬交易」。'; return; }
   render();
 }
@@ -210,6 +213,21 @@ function render(){
   $('#cfg').innerHTML=!list.length?'<div class="empty">沒有商品</div>':'<table><thead><tr><th>商品</th><th class="l">策略</th><th>部位</th><th>停損/停利</th><th>狀態</th></tr></thead><tbody>'+list.map(s=>'<tr><td>'+esc(nameOf(m,s.id))+'</td><td class="l">'+sName(s)+'</td><td class="num">'+(m==='fut'?(s.lots||1)+' 口'+(s.dir==='both'?'・多空':''):(s.pct==null?20:s.pct)+'%'+(m==='tw'?(s.odd?'・零股':'・整張'):''))+'</td><td class="num">'+(s.sl==null?2:s.sl)+'% / '+(s.tp==null?4:s.tp)+'%</td><td><span class="tag'+(s.on?' on':'')+'">'+(s.on?'自動交易中':'只看盤')+'</span></td></tr>').join('')+'</tbody></table>';
   const ed=$('#edit'); if(gh){ed.href='https://github.com/'+gh.owner+'/'+gh.repo+'/edit/main/config.json'; ed.style.display='';} else ed.style.display='none';
   drawChart(); drawEq();
+}
+function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
+  return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
+function renderBT(){
+  const box=$('#bt'); if(!box) return; const pc=(v,inv)=>'<td class="num '+(v==null?'':cls(inv?-v:v))+'">'+(v==null?'—':(v>0&&!inv?'+':'')+(inv&&v>0?'-':'')+nf(v,2)+'%')+'</td>';
+  if(!BT){ box.innerHTML='<div class="empty">還沒有回測結果。到 GitHub 的 Actions 頁面執行一次「策略回測」；之後每次修改 config.json 會自動重跑。</div>'; $('#btmeta').textContent=''; return; }
+  $('#btmeta').textContent='過去 '+BT.days+' 天・'+BT.tf.replace('m',' 分 K').replace('1h','60 分 K')+'・'+dtFmt.format(BT.updated)+' 計算';
+  const rs=BT.results.filter(r=>r.market===market);
+  box.innerHTML=(rs.map(r=>{ if(r.error) return '<div class="empty"><b>'+esc(r.id)+'</b>　'+esc(r.error)+'</div>';
+    const cur=r.rows[0];
+    return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:10px 0 4px"><b>'+esc(nameOf(market,r.id))+'</b><span class="muted" style="font-size:12px">'+dFmt.format(r.from*1000)+' 到 '+dFmt.format(r.to*1000)+'，'+r.bars+' 根 K 棒，每次投入 '+r.pct+'%</span>'+spark(cur.curve)+'</div>'+
+     '<div class="tablebox"><table><thead><tr><th>策略</th><th>帳戶報酬</th><th>最大回撤</th><th>平倉次數</th><th>勝率</th><th>獲利因子</th><th>費用與稅</th></tr></thead><tbody>'+
+     r.rows.map(o=>'<tr><td>'+esc(o.label)+(o.current?' <span class="tag on">目前使用</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td><td class="num">'+nf(o.fees,0)+'</td></tr>').join('')+
+     '<tr><td class="muted">同期間單純持有（全額）</td>'+pc(r.hold)+'<td colspan="5"></td></tr></tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
+   '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數，回測不含回撤保護。</div>';
 }
 function drawChart(){
   const c=prep($('#cv')); if(!c) return; const g=c.g,W=c.W,H=c.H,m=market,id=sel[m]; const bars=(id&&S.bars&&S.bars[id])||[];
@@ -245,7 +263,7 @@ function drawEq(){
   g.fillStyle=col('--muted'); g.textAlign='left'; g.fillText(nf(hi-pd,m==='crypto'?2:0),W-padR+6,y(hi-pd)); g.fillText(nf(lo+pd,m==='crypto'?2:0),W-padR+6,y(lo+pd));
   $('#eqnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，虛線為起始資金 '+money(m,a.cash0);
 }
-document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} render();} else if(t.dataset.sym){sel[market]=t.dataset.sym; render();}});
+document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} render(); renderBT();} else if(t.dataset.sym){sel[market]=t.dataset.sym; render();}});
 window.addEventListener('resize',()=>{ if(S){drawChart();drawEq();} });
 load(); setInterval(load,60000);
 })();

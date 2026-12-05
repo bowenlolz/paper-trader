@@ -26,11 +26,11 @@ async function cryptoBars(f, id, tf) {
   }
   throw err;
 }
-async function twBars(f, id, tf, sec) {
+async function twBars(f, id, tf, sec, range) {
   let err;
   for (const suf of ['.TW', '.TWO']) {
     try {
-      const j = await getJson(f, 'https://query1.finance.yahoo.com/v8/finance/chart/' + id + suf + '?interval=' + (tf === '1h' ? '60m' : tf) + '&range=5d', { headers: UA });
+      const j = await getJson(f, 'https://query1.finance.yahoo.com/v8/finance/chart/' + id + suf + '?interval=' + (tf === '1h' ? '60m' : tf) + '&range=' + (range || '5d'), { headers: UA });
       const r = j.chart.result[0]; const ts = r.timestamp || []; const d = r.indicators.quote[0]; const map = new Map();
       for (let i = 0; i < ts.length; i++) {
         const c = d.close[i]; if (c == null) continue; const t = ts[i] - ts[i] % sec;
@@ -173,7 +173,7 @@ async function runOnce(opt) {
   S.updated = now; S.runs = (S.runs || 0) + 1;
   return S;
 }
-module.exports = { runOnce };
+module.exports = { runOnce, twBars, getJson, TF, DEF };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';
