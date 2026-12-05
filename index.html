@@ -195,7 +195,7 @@ function render(){
   if(!S) return; const m=market,a=S.acct[m]; const list=syms(m); if(!sel[m]||!list.some(s=>s.id===sel[m])) sel[m]=(list[0]||{}).id||Object.keys(a.pos)[0]||null; const id=sel[m];
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.m===m?'true':'false'));
   const age=(Date.now()-S.updated)/60000; const st=$('#status'); st.textContent='上次更新 '+dtFmt.format(S.updated)+'（'+(age<1?'剛剛':Math.round(age)+' 分鐘前')+'）· 已執行 '+S.runs+' 次'; st.className='status num'+(age>25?' stale':'');
-  const er=Object.keys(S.errors||{}).filter(k=>list.some(s=>s.id===k)).map(k=>k+'：'+S.errors[k]); const hb=$('#halt'); if(a.halt){hb.style.display=''; hb.textContent='回撤保護啟動：'+MK[m]+'帳戶在 '+dtFmt.format(a.halt.t)+' 從高點回落 '+nf(a.halt.dd*100,2)+'%，已平倉並暫停自動交易，預計 '+dtFmt.format(a.halt.until)+' 恢復。';} else hb.style.display='none';
+  const er=Object.keys(S.errors||{}).filter(k=>list.some(s=>s.id===k)).map(k=>k+'：'+S.errors[k]); Object.keys(S.notes||{}).filter(k=>list.some(s=>s.id===k)&&!(S.errors||{})[k]).slice(0,1).forEach(k=>er.push('台股'+S.notes[k].replace(/（.*?）/,'')+'，指標要等開盤後累積約 20 根 K 棒才會運作')); const hb=$('#halt'); if(a.halt){hb.style.display=''; hb.textContent='回撤保護啟動：'+MK[m]+'帳戶在 '+dtFmt.format(a.halt.t)+' 從高點回落 '+nf(a.halt.dd*100,2)+'%，已平倉並暫停自動交易，預計 '+dtFmt.format(a.halt.until)+' 恢復。';} else hb.style.display='none';
   $('#errs').textContent=(age>25?'超過 25 分鐘沒有更新，排程可能延遲或被停用。 ':'')+er.join('　');
   const lim=C&&C.risk&&+C.risk.maxDrawdownPct||0; const e=equity(m),pnl=e-a.cash0,closed=a.trades.filter(t=>t.pnl!=null),wins=closed.filter(t=>t.pnl>0).length;
   $('#summary').innerHTML='<div class="big"><div class="k">'+MK[m]+'帳戶權益</div><div class="v num">'+money(m,e)+'</div></div>'+

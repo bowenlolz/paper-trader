@@ -81,7 +81,7 @@ async function backtest(opt) {
       const first = bars[WARM].c, lastC = bars[bars.length - 1].c;
       out.results.push({ market: s.market, id: s.id, name: s.name || '', bars: bars.length - WARM, from: bars[WARM].t, to: bars[bars.length - 1].t + sec,
         hold: Math.round((lastC / first - 1) * 10000) / 100, pct: cur.pct, rows });
-    } catch (e) { out.results.push({ market: s.market, id: s.id, error: '回測失敗：' + String((e && e.message) || e) }); }
+    } catch (e) { const msg = String((e && e.message) || e); out.results.push({ market: s.market, id: s.id, error: s.market === 'tw' && /429|403/.test(msg) ? '回測失敗：Yahoo 財經拒絕 GitHub 主機的連線（' + msg + '），目前拿不到台股歷史 K 線' : '回測失敗：' + msg }); }
   }
   return out;
 }

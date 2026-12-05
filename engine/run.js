@@ -28,9 +28,10 @@ async function cryptoBars(f, id, tf) {
 }
 async function twBars(f, id, tf, sec, range) {
   let err;
-  for (const suf of ['.TW', '.TWO']) {
+  for (const pair of [['query1', '.TW'], ['query2', '.TW'], ['query1', '.TWO']]) {
+    const suf = pair[1];
     try {
-      const j = await getJson(f, 'https://query1.finance.yahoo.com/v8/finance/chart/' + id + suf + '?interval=' + (tf === '1h' ? '60m' : tf) + '&range=' + (range || '5d'), { headers: UA });
+      const j = await getJson(f, 'https://' + pair[0] + '.finance.yahoo.com/v8/finance/chart/' + id + suf + '?interval=' + (tf === '1h' ? '60m' : tf) + '&range=' + (range || '5d'), { headers: UA });
       const r = j.chart.result[0]; const ts = r.timestamp || []; const d = r.indicators.quote[0]; const map = new Map();
       for (let i = 0; i < ts.length; i++) {
         const c = d.close[i]; if (c == null) continue; const t = ts[i] - ts[i] % sec;
@@ -42,6 +43,13 @@ async function twBars(f, id, tf, sec, range) {
     } catch (e) { err = e; }
   }
   throw err;
+}
+/* 證交所基本市況報導：只有最新一筆報價，沒有歷史 K 線 */
+async function twQuote(f, id) {
+  const ex = encodeURIComponent('tse_' + id + '.tw|otc_' + id + '.tw');
+  const j = await getJson(f, 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=' + ex + '&json=1&delay=0&_=' + Date.now(), { headers: Object.assign({ Referer: 'https://mis.twse.com.tw/stock/index.jsp' }, UA) });
+  const r = ((j && j.msgArray) || []).find(x => x.c === id); if (!r) throw new Error('證交所沒有回傳 ' + id + ' 報價');
+  return { price: num(r.z), ref: num(r.y), tl: +r.tlong || 0, name: r.n || '' };
 }
 function futSession(nowMs) {
   const d = new Date(nowMs + 8 * 3600e3); const wd = d.getUTCDay(), hm = d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -65,7 +73,7 @@ async function runOnce(opt) {
   for (const m of ['crypto', 'tw', 'fut']) if (!S.acct[m]) S.acct[m] = Core.newAccount(+cfg.init[m] || 0);
   S.sym = S.sym || {}; S.q = S.q || {}; S.bars = S.bars || {};
   if (S.tf && S.tf !== tf) { for (const id in S.sym) { S.sym[id].lastEval = null; S.sym[id].series = []; } }
-  S.tf = tf; S.errors = {};
+  S.tf = tf; S.errors = {}; S.notes = {};
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
   const spec = (m, id) => {
@@ -109,6 +117,24 @@ async function runOnce(opt) {
     else if (hitTake) { const pr = d > 0 ? Math.max(b.o, take) : Math.min(b.o, take); order(m, s.id, -d, q, pr, tSec, '停利 ' + s.tp + '%'); }
   };
 
+  /* 沒有歷史 K 線的商品：用每次執行拿到的報價累積成 K 棒，再判斷訊號 */
+  const accum = (m, s, ss, price, ref) => {
+    ss.series = ss.series || [];
+    const b = Math.floor(nowSec / sec) * sec, L = ss.series[ss.series.length - 1];
+    if (s.on) riskBar(m, s, { t: b - sec, o: price, h: price, l: price }, ss);
+    if (L && L.t === b) { L.h = Math.max(L.h, price); L.l = Math.min(L.l, price); L.c = price; }
+    else if (!L || b > L.t) {
+      ss.series.push({ t: b, o: price, h: price, l: price, c: price, v: 0 }); if (ss.series.length > 300) ss.series.shift();
+      const i = ss.series.length - 2;
+      if (i >= 0) {
+        const pb = ss.series[i];
+        if (s.on && !S.acct[m].halt && i >= 1 && pb.t !== ss.lastEval && b - pb.t <= 3 * sec && !(ss.cool && pb.t < ss.cool)) {
+          const sig = Core.signal(ss.series, i, s, ref); if (sig) actOn(m, s, sig, price, nowSec);
+        }
+        ss.lastEval = pb.t;
+      }
+    }
+  };
   for (const s of syms) {
     const m = s.market, id = s.id; const ss = S.sym[id] || (S.sym[id] = {});
     try {
@@ -117,25 +143,24 @@ async function runOnce(opt) {
         const changed = prev.last !== qv.price || ss.cum !== qv.cum; ss.cum = qv.cum;
         S.q[id] = { last: qv.price, ref: qv.ref, t: changed ? now : (prev.t || now), name: FUT[id].name + '（' + qv.contract + '）', live: !!sess && changed };
         ss.series = ss.series || [];
-        if (sess && changed) {
-          const b = Math.floor(nowSec / sec) * sec, L = ss.series[ss.series.length - 1];
-          if (s.on) riskBar(m, s, { t: b - sec, o: qv.price, h: qv.price, l: qv.price }, ss);
-          if (L && L.t === b) { L.h = Math.max(L.h, qv.price); L.l = Math.min(L.l, qv.price); L.c = qv.price; }
-          else {
-            ss.series.push({ t: b, o: qv.price, h: qv.price, l: qv.price, c: qv.price, v: 0 }); if (ss.series.length > 300) ss.series.shift();
-            const i = ss.series.length - 2;
-            if (s.on && !S.acct[m].halt && i >= 1 && ss.series[i].t !== ss.lastEval && !(ss.cool && ss.series[i].t < ss.cool)) {
-              const sig = Core.signal(ss.series, i, s, qv.ref); if (sig) actOn(m, s, sig, qv.price, nowSec);
-            }
-            if (i >= 0) ss.lastEval = ss.series[i].t;
-          }
-        }
+        if (sess && changed) accum(m, s, ss, qv.price, qv.ref);
         S.bars[id] = ss.series.slice(-150);
         continue;
       }
       let bars, ref = null;
       if (m === 'crypto') { bars = await cryptoBars(f, id, tf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / sec))]; ref = back ? back.o : null; }
-      else { const r = await twBars(f, id, tf, sec); bars = r.bars; ref = r.ref; }
+      else {
+        let r = null; try { r = await twBars(f, id, tf, sec); } catch (e) { ss.histErr = String((e && e.message) || e); }
+        if (r) { bars = r.bars; ref = r.ref; ss.seed = true; }
+        else {
+          const qv = await twQuote(f, id); const prev = S.q[id] || {}; const fresh = qv.tl > 0 && now - qv.tl < 20 * 60000, changed = ss.tl !== qv.tl; ss.tl = qv.tl;
+          const last = qv.price != null ? qv.price : (prev.last != null ? prev.last : qv.ref);
+          S.q[id] = { last, ref: qv.ref, t: qv.tl || now, name: spec(m, id).name, live: fresh };
+          if (fresh && changed && qv.price != null) accum(m, s, ss, qv.price, qv.ref);
+          S.bars[id] = (ss.series || []).slice(-150); S.notes = S.notes || {}; S.notes[id] = '沒有歷史 K 線（' + ss.histErr + '），改用證交所即時報價累積';
+          continue;
+        }
+      }
       if (!bars.length) throw new Error('沒有 K 線資料');
       const closedN = bars.filter(b => b.t + sec <= nowSec).length;
       if (closedN) {
@@ -151,6 +176,7 @@ async function runOnce(opt) {
       const L = bars[bars.length - 1];
       S.q[id] = { last: L.c, ref, t: (L.t + sec) * 1000 > now ? now : (L.t + sec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * sec * 1000 + 1500000 };
       S.bars[id] = bars.slice(-150).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c }));
+      if (m === 'tw') ss.series = bars.slice(-300).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: 0 }));
     } catch (e) { S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e); }
   }
   /* 回撤保護：權益從最高點回落超過上限時，平倉並暫停該市場的自動交易 */
