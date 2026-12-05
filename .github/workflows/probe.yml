@@ -1,0 +1,33 @@
+name: 行情來源診斷
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['probe/**']
+permissions:
+  contents: write
+concurrency:
+  group: paper-trade
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取出 data 分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --quiet --depth 1 --branch data "$URL" data-out 2>/dev/null; then
+            rm -rf data-out && mkdir data-out && cd data-out
+            git init --quiet -b data && git remote add origin "$URL"
+          fi
+      - run: node probe/probe.js data-out/probe.json
+      - name: 存回結果
+        run: |
+          cd data-out
+          git add probe.json
+          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "probe $(date -u +%FT%TZ)" || exit 0
+          git push --quiet origin data
