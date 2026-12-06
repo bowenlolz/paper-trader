@@ -13,7 +13,12 @@
     "twTax": 0.003,
     "etfTax": 0.001,
     "futFee": 50,
-    "futTaxRate": 0.00002
+    "futTaxRate": 2e-05,
+    "futFeeBy": {
+      "TXF": 50,
+      "MXF": 25,
+      "TMF": 15
+    }
   },
   "slipBps": 2,
   "margin": {
@@ -130,5 +135,6 @@
   "risk": {
     "maxDrawdownPct": 10,
     "cooldownHours": 24
-  }
+  },
+  "slipPts": 2
 }

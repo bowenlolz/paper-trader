@@ -121,7 +121,8 @@ const Core = (function () {
       const tax = side < 0 ? Math.floor(notional * (spec.etf ? f.etfTax : f.twTax)) : 0;
       return { fee, tax };
     }
-    return { fee: f.futFee * qty, tax: Math.round(notional * f.futTaxRate) };
+    const per = f.futFeeBy && f.futFeeBy[spec.id] != null ? +f.futFeeBy[spec.id] : f.futFee;
+    return { fee: per * qty, tax: Math.round(notional * f.futTaxRate) };
   }
 
   /* 成交一筆。現貨扣/加現金；期貨只結算損益與費用，並檢查保證金 */

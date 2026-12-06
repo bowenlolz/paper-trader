@@ -114,7 +114,8 @@ function makeTrader(cfg, S, sec, byId) {
   const equity = m => Core.equity(S.acct[m], m, px, id => spec(m, id));
   const posOf = (m, id) => S.acct[m].pos[id];
   const order = (m, id, side, qty, price, tSec, reason) => {
-    let fill = price * (1 + side * (+cfg.slipBps || 0) / 10000);
+    /* 滑價：期貨用點數（slipPts），其餘用萬分比（slipBps） */
+    let fill = m === 'fut' && cfg.slipPts != null ? price + side * (+cfg.slipPts || 0) : price * (1 + side * (+cfg.slipBps || 0) / 10000);
     if (m === 'fut') fill = side > 0 ? Math.ceil(fill) : Math.floor(fill); else if (m === 'tw') fill = Math.round(fill * 100) / 100;
     const prev = posOf(m, id) ? posOf(m, id).qty : 0, sp = spec(m, id);
     const r = Core.execute(S.acct[m], sp, side, qty, fill, tSec * 1000, reason, cfg.fees);
