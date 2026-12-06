@@ -49,6 +49,16 @@
 
 近月合約到期換成下個月份時，引擎會用兩個合約重疊時段的價差把舊 K 線平移，避免假跳空；手上有部位會以到期合約最後價結算平倉，之後由新訊號重新進場。
 
+## 帳號登入（跨裝置同步權杖）
+
+看盤頁可用和標案追蹤網站同一組 Email／密碼登入（同一個 Firebase 專案）。GitHub 權杖存在 Firestore 的 `users/{uid}/apps/paper-trader`，登入後任何裝置都能儲存設定。Firestore 規則需允許：
+
+```
+match /users/{uid}/apps/{app} {
+  allow read, write: if request.auth != null && request.auth.uid == uid;
+}
+```
+
 ## 回撤保護
 
 `config.json` 的 `risk`：

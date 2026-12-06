@@ -114,6 +114,7 @@ details.panel summary{cursor:pointer;font-weight:700;font-size:14px}
 @media (min-width:760px){.summary{grid-template-columns:repeat(4,1fr)}.summary .big{grid-column:span 2}}
 .sym{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px}.sym.on{border-color:var(--accent)}
 .symtop{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.accform{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.accform input{flex:1 1 140px;min-width:0}.acc{margin-top:8px}
 .savebar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 .cfg details{margin-top:10px;font-size:13px}.cfg details summary{cursor:pointer;color:var(--accent)}.cfg ol{padding-left:20px;margin:6px 0}
 .cfg input[type=password],.cfg input[type=text]{width:100%}
@@ -234,9 +235,45 @@ let toastT=null; function toast(t){const e=$('#toast'); e.textContent=t; e.class
 const FUTN={TMF:'微型臺指（微台）',MXF:'小型臺指（小台）',TXF:'臺指期（大台）'};
 const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉']];
 const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true};
-const getTok=()=>{try{return localStorage.getItem('pt.token')||'';}catch(e){return '';}};
+const localTok=()=>{try{return localStorage.getItem('pt.token')||'';}catch(e){return '';}};
+/* 帳號登入（沿用標案追蹤的 Firebase 專案）：把 GitHub 權杖存在帳號裡，任何裝置登入後就能儲存設定 */
+const FIREBASE_CONFIG={apiKey:"AIzaSyAeZKOI9D-TUJ3sZbhw3H4i6bUePxisiNw",authDomain:"tender-tracker-b21ee.firebaseapp.com",projectId:"tender-tracker-b21ee",storageBucket:"tender-tracker-b21ee.firebasestorage.app",messagingSenderId:"499705180219",appId:"1:499705180219:web:e1f62602eaad6c944c2c1e"};
+const FB_SDK='https://www.gstatic.com/firebasejs/11.0.2/';
+const ACC={fb:null,user:undefined,tok:'',err:'',note:'',busy:false};
+const getTok=()=>localTok()||ACC.tok;
+const tokRef=()=>ACC.fb.F.doc(ACC.fb.db,'users',ACC.user.uid,'apps','paper-trader');
+function accErr(e){ const c=(e&&e.code)||'';
+  if(c==='permission-denied'||/insufficient permissions/i.test(String(e&&e.message))) return 'RULE';
+  if(/invalid-credential|wrong-password|user-not-found|invalid-email/.test(c)) return '帳號或密碼不正確';
+  if(/too-many-requests/.test(c)) return '嘗試太多次，請稍後再試';
+  if(/network/.test(c)) return '連不上登入服務，請確認網路';
+  return '登入服務發生問題（'+(c||String(e&&e.message||e)).slice(0,60)+'）'; }
+async function accInit(){
+  try{ const m=await Promise.all(['firebase-app.js','firebase-auth.js','firebase-firestore.js'].map(f=>import(FB_SDK+f)));
+    const app=m[0].initializeApp(FIREBASE_CONFIG); ACC.fb={Au:m[1],F:m[2],auth:m[1].getAuth(app),db:m[2].getFirestore(app)};
+    m[1].onAuthStateChanged(ACC.fb.auth,onUser);
+  }catch(e){ ACC.user=null; ACC.err='登入元件載入失敗，請確認網路後重新整理'; renderCfg(); } }
+async function onUser(u){
+  ACC.user=u||null; ACC.tok=''; ACC.err=''; ACC.note='';
+  if(u){ try{ const snap=await ACC.fb.F.getDoc(tokRef());
+      if(snap.exists()&&snap.data().token) ACC.tok=snap.data().token;
+      else if(localTok()){ await ACC.fb.F.setDoc(tokRef(),{token:localTok(),updated:ACC.fb.F.serverTimestamp()}); ACC.tok=localTok(); ACC.note='已把這台裝置的權杖存到帳號，其他裝置登入後就能直接儲存設定'; }
+    }catch(e){ ACC.err=accErr(e); } }
+  renderCfg(); }
+async function accSaveTok(v){ if(!ACC.user||!ACC.fb) return false;
+  try{ await ACC.fb.F.setDoc(tokRef(),{token:v,updated:ACC.fb.F.serverTimestamp()}); ACC.tok=v; ACC.err=''; return true; }catch(e){ ACC.err=accErr(e); return false; } }
+function accHtml(){
+  const rule='match /users/{uid}/apps/{app} {\n  allow read, write: if request.auth != null && request.auth.uid == uid;\n}';
+  let h='<div class="acc">';
+  if(ACC.user===undefined) h+='<div class="muted">帳號狀態讀取中…</div>';
+  else if(ACC.user) h+='<div class="symtop"><span>已登入：<b>'+esc(ACC.user.email||'')+'</b></span><button type="button" class="btn sm" id="accout">登出</button></div><div class="muted" style="font-size:12px">'+(ACC.tok?'帳號裡已有權杖，這台裝置可以直接儲存設定。':'帳號裡還沒有權杖：在下面貼上一次，之後所有裝置登入就能用。')+'</div>';
+  else h+='<form id="accform" class="accform"><input type="email" id="accmail" autocomplete="username" placeholder="Email" aria-label="Email" required><input type="password" id="accpw" autocomplete="current-password" placeholder="密碼" aria-label="密碼" required><button class="btn pri" type="submit"'+(ACC.busy?' disabled':'')+'>'+(ACC.busy?'登入中…':'登入')+'</button></form><div class="muted" style="font-size:12px">和標案追蹤網站同一組帳號密碼。登入後不用在每台裝置貼權杖。</div>';
+  if(ACC.note) h+='<div class="hint">'+esc(ACC.note)+'</div>';
+  if(ACC.err==='RULE') h+='<div class="hint" style="color:var(--warn)">登入成功，但 Firebase 還不允許這個網站存取權杖。請到 Firebase 主控台 → Firestore Database → 規則，在 <code>match /databases/{database}/documents {</code> 裡面加上下面這段後發布，再重新整理本頁：<pre style="white-space:pre-wrap;margin:6px 0 0">'+esc(rule)+'</pre></div>';
+  else if(ACC.err) h+='<div class="hint" style="color:var(--warn)">'+esc(ACC.err)+'</div>';
+  return h+'</div>'; }
 function renderCfg(){
-  const box=$('#cfg'); if(!box||!E) return; const m=market; E.symbols=E.symbols||[]; E.risk=E.risk||{maxDrawdownPct:10,cooldownHours:24};
+  const box=$('#cfg'); if(!box||!E) return; const m=market, wasOpen=!!($('#tokbox')&&$('#tokbox').open); E.symbols=E.symbols||[]; E.risk=E.risk||{maxDrawdownPct:10,cooldownHours:24};
   const v=(s,k)=>(s[k]==null?DV[k]:s[k]);
   const num=(i,k,val,step)=>'<input type="number" min="0" step="'+(step||1)+'" data-f="'+k+'" id="c'+i+'-'+k+'" value="'+esc(val)+'" style="width:76px;text-align:right" aria-label="'+k+'">';
   const pick=(i,k,opts,val)=>'<select data-f="'+k+'" id="c'+i+'-'+k+'">'+opts.map(o=>'<option value="'+o[0]+'"'+(String(o[0])===String(val)?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>';
@@ -264,12 +301,12 @@ function renderCfg(){
   box.innerHTML=(cards||'<div class="empty">這個市場還沒有標的</div>')+add+
     '<div class="field"><label for="r-dd">回撤保護上限 % / 暫停小時</label><span class="pair"><input type="number" min="0" step="0.5" id="r-dd" data-r="maxDrawdownPct" value="'+esc(E.risk.maxDrawdownPct)+'" style="width:76px;text-align:right"><input type="number" min="1" step="1" data-r="cooldownHours" value="'+esc(E.risk.cooldownHours)+'" style="width:76px;text-align:right" aria-label="暫停小時"></span></div>'+
     '<div class="savebar"><button type="button" class="btn pri" id="savecfg">儲存設定</button><span class="muted" id="cfgstate" style="font-size:12px">'+(cfgDirty?'有未儲存的變更':'打勾的標的會自動操盤')+'</span></div>'+
-    '<details id="tokbox"><summary>第一次儲存前：設定 GitHub 權杖</summary><ol><li>用瀏覽器開 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Repository access 選 Only select repositories，挑 paper-trader</li><li>Permissions → Repository permissions → Contents 設為 Read and write</li><li>產生後把權杖貼到下面</li></ol><div class="addrow"><input type="password" id="tok" autocomplete="off" aria-label="GitHub 權杖" placeholder="'+(getTok()?'已儲存權杖，貼上新的可以更換':'貼上 github_pat_ 開頭的權杖')+'"><button type="button" class="btn" id="savetok">記住</button></div><div class="muted" style="font-size:12px">權杖只存在這台裝置的瀏覽器，不會上傳到 repo。不想設定的話，按「直接改檔案」到 GitHub 手動修改也可以。</div></details>';
+    '<details id="tokbox"'+(!getTok()||wasOpen||ACC.err?' open':'')+'><summary>帳號登入與 GitHub 權杖</summary>'+accHtml()+'<p style="margin:10px 0 4px"><b>GitHub 權杖</b>（整個帳號只需要設定一次）</p><ol><li>用瀏覽器開 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Repository access 選 Only select repositories，挑 paper-trader</li><li>Permissions → Repository permissions → Contents 設為 Read and write</li><li>產生後把權杖貼到下面</li></ol><div class="addrow"><input type="password" id="tok" autocomplete="off" aria-label="GitHub 權杖" placeholder="'+(getTok()?'已儲存權杖，貼上新的可以更換':'貼上 github_pat_ 開頭的權杖')+'"><button type="button" class="btn" id="savetok">記住</button></div><div class="muted" style="font-size:12px">已登入時權杖會存到你的帳號（只有你的帳號讀得到），沒登入時只存在這台裝置的瀏覽器。兩種都不會上傳到 repo。</div></details>';
 }
 function markDirty(){ cfgDirty=true; const e=$('#cfgstate'); if(e) e.textContent='有未儲存的變更'; }
 async function saveCfg(){
   if(!gh) return toast('這個頁面不是從 GitHub Pages 開啟，無法儲存');
-  const tok=getTok(); if(!tok){ $('#tokbox').open=true; return toast('請先設定 GitHub 權杖'); }
+  const tok=getTok(); if(!tok){ $('#tokbox').open=true; return toast('請先登入帳號，或設定 GitHub 權杖'); }
   const btn=$('#savecfg'); btn.disabled=true; btn.textContent='儲存中…';
   try{
     const api='https://api.github.com/repos/'+gh.owner+'/'+gh.repo+'/contents/config.json', hd={Authorization:'Bearer '+tok,Accept:'application/vnd.github+json'};
@@ -345,19 +382,26 @@ function drawEq(){
   $('#eqnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，虛線為起始資金 '+money(m,a.cash0);
 }
 document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.id==='savecfg') return saveCfg();
-  if(t.id==='savetok'){ const v=$('#tok').value.trim(); if(!v) return toast('請先貼上權杖'); try{localStorage.setItem('pt.token',v);}catch(x){ return toast('這個瀏覽器無法儲存權杖'); } $('#tok').value=''; $('#tok').placeholder='已儲存權杖，貼上新的可以更換'; return toast('已記住權杖，可以按「儲存設定」了'); }
+  if(t.id==='savetok'){ const v=$('#tok').value.trim(); if(!v) return toast('請先貼上權杖'); let local=true; try{localStorage.setItem('pt.token',v);}catch(x){ local=false; }
+    if(ACC.user){ accSaveTok(v).then(ok=>{ renderCfg(); toast(ok?'權杖已存到帳號，所有裝置登入後都能儲存設定':(local?'已記在這台裝置，但存到帳號失敗':'無法儲存權杖')); }); return; }
+    if(!local) return toast('這個瀏覽器無法儲存權杖'); renderCfg(); return toast('已記住權杖，可以按「儲存設定」了'); }
+  if(t.id==='accout'){ if(ACC.fb) ACC.fb.Au.signOut(ACC.fb.auth).then(()=>toast('已登出')); return; }
   if(t.dataset.rm){ const s=E.symbols[+t.dataset.rm]; if(!s) return; if(S&&S.acct[s.market]&&S.acct[s.market].pos[s.id]) return toast('這個標的還有庫存，請先取消勾選等它出場，或留著不要移除'); E.symbols.splice(+t.dataset.rm,1); markDirty(); return renderCfg(); } if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} if(S) render(); else document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.m===market?'true':'false')); renderBT(); renderCfg();}  else if(t.dataset.view){view=t.dataset.view; if(S) render(); else showView();}});
 document.addEventListener('change',e=>{ const t=e.target; if(!E) return;
   if(t.dataset.r){ E.risk[t.dataset.r]=parseFloat(t.value)||0; return markDirty(); }
   if(!t.dataset.f) return; const card=t.closest('.sym'); if(!card) return; const s=E.symbols[+card.dataset.i]; if(!s) return; const k=t.dataset.f;
   let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value; if(k==='odd'||k==='flat'||k==='night') val=val==='true'; if(['fast','slow','lots'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
   if(k==='unit'&&s.unit!==val){ s.sl=0; s.tp=0; s.trail=0; toast('單位已切換，請重新填停損停利'); } s[k]=val; markDirty(); if(k==='type'||k==='on'||k==='unit') renderCfg(); });
-document.addEventListener('submit',e=>{ if(e.target.id!=='addsymf') return; e.preventDefault(); const m=market; let v=String($('#addsym').value||'').trim().toUpperCase(); if(!v) return;
+document.addEventListener('submit',e=>{
+  if(e.target.id==='accform'){ e.preventDefault(); if(!ACC.fb) return toast('登入元件還在載入，請稍等'); const mail=$('#accmail').value.trim(), pw=$('#accpw').value; if(!mail||!pw) return;
+    ACC.busy=true; ACC.err=''; const b=e.target.querySelector('button'); b.disabled=true; b.textContent='登入中…';
+    ACC.fb.Au.signInWithEmailAndPassword(ACC.fb.auth,mail,pw).catch(x=>{ ACC.err=accErr(x); }).finally(()=>{ ACC.busy=false; if(ACC.err) renderCfg(); }); return; }
+  if(e.target.id!=='addsymf') return; e.preventDefault(); const m=market; let v=String($('#addsym').value||'').trim().toUpperCase(); if(!v) return;
   if(m==='crypto'){ v=v.replace(/[^A-Z0-9]/g,''); if(!/(USDT|USDC)$/.test(v)) v+='USDT'; } else if(m==='tw'&&!/^[0-9A-Z]{4,6}$/.test(v)) return toast('請輸入 4 到 6 碼的股票代號');
   if(E.symbols.some(s=>s.market===m&&s.id===v)) return toast('這個標的已經在清單裡');
   E.symbols.push(m==='fut'?{market:m,id:v,on:true,type:'ma',fast:5,slow:20,lots:1,dir:'both',sl:1,tp:2}:{market:m,id:v,on:true,type:'ma',fast:5,slow:20,pct:20,odd:true,sl:2,tp:4}); markDirty(); renderCfg(); });
 window.addEventListener('resize',()=>{ if(S){drawChart();drawEq();} });
-load(); setInterval(load,60000);
+load(); setInterval(load,60000); accInit();
 })();
 </script>
 </body>
