@@ -84,7 +84,7 @@
     {
       "market": "crypto",
       "id": "BTCUSDT",
-      "on": false,
+      "on": true,
       "type": "rsi",
       "rsiN": 14,
       "rsiLo": 30,
