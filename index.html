@@ -254,7 +254,7 @@ const INDN={ma:'均線',kd:'KD',rsi:'RSI',macd:'MACD'};
 const useOf=s=>(Array.isArray(s.use)&&s.use.length?s.use:['ma','kd']);
 const needOf=s=>Math.max(1,Math.min(useOf(s).length,Math.round(+s.need)||useOf(s).length));
 const comboName=s=>'綜合 '+useOf(s).map(u=>INDN[u]||u).join('+')+'（'+needOf(s)+' 票）';
-const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true};
+const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true,noEntry:''};
 const localTok=()=>{try{return localStorage.getItem('pt.token')||'';}catch(e){return '';}};
 /* 帳號登入（沿用標案追蹤的 Firebase 專案）：把 GitHub 權杖存在帳號裡，任何裝置登入後就能儲存設定 */
 const FIREBASE_CONFIG={apiKey:"AIzaSyAeZKOI9D-TUJ3sZbhw3H4i6bUePxisiNw",authDomain:"tender-tracker-b21ee.firebaseapp.com",projectId:"tender-tracker-b21ee",storageBucket:"tender-tracker-b21ee.firebasestorage.app",messagingSenderId:"499705180219",appId:"1:499705180219:web:e1f62602eaad6c944c2c1e"};
@@ -316,6 +316,7 @@ function renderCfg(){
     h+=row(i,'sl','停損 / 停利（'+u+'，0 為不設）',num(i,'sl',v(s,'sl'),st)+num(i,'tp',v(s,'tp'),st));
     h+=row(i,'trail','移動停利距離（'+u+'，0 為不設）',num(i,'trail',v(s,'trail'),st));
     if(m==='fut'){ h+=row(i,'dayLoss','單日虧損上限 NT$ / 單日進場次數',num(i,'dayLoss',v(s,'dayLoss'),500)+num(i,'dayTrades',v(s,'dayTrades')));
+      h+='<div class="field"><label for="c'+i+'-noEntry">不進場時段（可留空）</label><span class="pair"><input type="text" data-f="noEntry" id="c'+i+'-noEntry" value="'+esc(v(s,'noEntry'))+'" placeholder="例如 15:00-21:00" style="width:150px"></span></div>';
       h+=row(i,'night','交易時段',pick(i,'night',[['true','日盤＋夜盤'],['false','只做日盤']],String(v(s,'night'))));
       h+=row(i,'flat','每盤收盤前平倉',pick(i,'flat',[['false','否，可以留倉'],['true','是，不留倉']],String(v(s,'flat')))); }
     return h+'</div>'; }).join('');
@@ -400,6 +401,8 @@ function renderBT(){
   box.innerHTML=(rs.map(r=>{ if(r.error) return '<div class="empty"><b>'+esc(r.id)+'</b>　'+esc(r.error)+'</div>';
     const cur=r.rows[0];
     return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:10px 0 4px"><b>'+esc(nameOf(market,r.id))+'</b><span class="muted" style="font-size:12px">'+dFmt.format(r.from*1000)+' 到 '+dFmt.format(r.to*1000)+'，'+r.bars+' 根 K 棒，'+(r.lots?'每次 '+r.lots+' 口':'每次投入 '+r.pct+'%')+'</span>'+spark(cur.curve)+'</div>'+
+     (function(){ const t=r.track; if(!t) return ''; const dp=Math.abs(t.actPnl-t.expPnl), off=Math.abs(t.actTrades-t.expTrades)>1||dp>Math.max(2000,Math.abs(t.expPnl)*0.25);
+       return '<div class="hint" style="margin:4px 0 8px">實際與回測對照（這組設定自 '+dtFmt.format(t.since)+' 起運作，共 '+t.bars+' 根 K 棒）：實際 <b class="num">'+t.actTrades+' 筆 '+signed(market,t.actPnl)+'</b>，回測應為 <b class="num">'+t.expTrades+' 筆 '+signed(market,t.expPnl)+'</b>　<span class="tag'+(t.bars<4?'':off?'" style="border-color:var(--warn);color:var(--warn)':' on')+'">'+(t.bars<4?'資料還太少':off?'有落差，值得檢查':'一致')+'</span></div>'; })()+
      (function(){ const curLabel=cur.label; const list=r.rank?r.rank.slice(0,8):r.rows.slice(1); const hasRank=!!r.rank;
        const line=(o,isCur,idx)=>'<tr><td style="white-space:normal">'+esc(o.label)+(isCur?' <span class="tag on">目前使用</span>':'')+(hasRank&&idx===r.rec&&!isCur?' <span class="tag" style="border-color:var(--up);color:var(--up)">推薦</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td>'+(hasRank?(o.is==null?'<td></td><td></td>':pc(o.is)+pc(o.oos)):'')+(hasRank?'<td>'+(isCur||idx==null?'':'<button type="button" class="btn sm" data-apply="'+esc(r.id)+'|'+idx+'">套用</button>')+'</td>':'')+'</tr>';
        const curIn=hasRank?r.rank.findIndex(o=>o.label===curLabel):-1;
@@ -407,6 +410,9 @@ function renderBT(){
         (curIn>=0&&curIn<8?'':line(Object.assign({is:hasRank&&curIn>=0?r.rank[curIn].is:null,oos:hasRank&&curIn>=0?r.rank[curIn].oos:null},cur),true,null))+
         list.map((o,k)=>line(o,o.label===curLabel,hasRank?k:null)).join('')+
         '<tr><td class="muted">'+(r.lots?'同期間指數漲跌':'同期間單純持有（全額）')+'</td>'+pc(r.hold)+'<td colspan="'+(hasRank?7:4)+'"></td></tr>'; })()+
+     (function(){ if(!r.sens||!r.sens.length) return '</tbody></table></div>'; const all=[]; r.sens.forEach(p=>p.rows.forEach(x=>all.push(x.ret))); const pos=all.filter(x=>x>0).length;
+       return '</tbody></table></div><div style="margin:10px 0 4px;font-size:13px"><b>參數敏感度</b> <span class="muted">每次只改一個參數，其餘不變；'+all.length+' 種調整中 '+pos+' 種仍然賺錢</span></div><div class="tablebox"><table><thead><tr><th>參數</th><th colspan="5" class="l">調整後的帳戶報酬（粗體為目前設定）</th></tr></thead><tbody>'+
+        r.sens.map(p=>'<tr><td>'+p.label+'</td>'+p.rows.map(x=>'<td class="num '+cls(x.ret)+'" style="'+(x.v===p.cur?'font-weight:700;':'')+'">'+x.v+p.unit+'<br>'+(x.ret>0?'+':'')+nf(x.ret,1)+'%</td>').join('')+'<td colspan="'+(5-p.rows.length)+'"></td></tr>').join(''); })()+
      '</tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
    '<div class="hint">有開啟自動操盤的標的會列出策略排行：單一指標和各種綜合組合都用同一份資料、同樣的停損停利跑一遍，依「報酬÷最大回撤」排序。回測已套用和正式引擎相同的回撤保護（達上限就平倉並暫停）。資料另外切成前 2/3 和後 1/3 各算一次，兩段都賺錢且交易滿 20 次才會標為推薦；只在其中一段賺錢的組合很可能只是剛好適合那段行情。按「套用」會把該策略帶到上方設定，還要按「儲存設定」才會生效。</div>'+
    '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數。</div>';

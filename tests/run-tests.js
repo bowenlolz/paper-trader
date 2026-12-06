@@ -2,7 +2,7 @@
 /* 自動化測試：不連外部網路，用假的行情來源驗證指標、帳務、引擎規則與回測。執行：node tests/run-tests.js */
 const assert = require('assert'); const path = require('path'); const fs = require('fs');
 const Core = require('../engine/core.js');
-const { runOnce, makeTrader, DEF } = require('../engine/run.js');
+const { runOnce, makeTrader, DEF, inNoEntry } = require('../engine/run.js');
 const { simulate, backtest } = require('../engine/backtest.js');
 const baseCfg = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8'));
 const results = []; let failed = 0;
@@ -81,6 +81,22 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     x = mk(); x.T.order('fut', 'TMF', 1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40100, h: 40500, l: 40050 }, x.S.sym.TMF); assert(x.S.acct.fut.pos.TMF);
     x.T.riskBar('fut', s, { t: 1800, o: 40450, h: 40460, l: 40150 }, x.S.sym.TMF); assert(/移動停利/.test(x.S.acct.fut.trades[1].reason)); assert(x.S.acct.fut.trades[1].pnl > 0);
     x = mk(); x.T.order('fut', 'TMF', -1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40000, h: 40300, l: 39950 }, x.S.sym.TMF); assert(/停損/.test(x.S.acct.fut.trades[1].reason) && x.S.acct.fut.trades[1].pnl < 0);
+  });
+  await test('不進場時段：時間判斷與跨午夜', () => {
+    const t = (h, m) => Date.UTC(2026, 11, 7, h - 8, m) / 1000;
+    assert(inNoEntry('15:00-21:00', t(15, 0)) && inNoEntry('15:00-21:00', t(20, 59)) && !inNoEntry('15:00-21:00', t(21, 0)));
+    assert(inNoEntry('23:00-01:00', t(24, 30)) && inNoEntry('23:00-01:00, 0845-0915', t(9, 0)) && !inNoEntry('', t(9, 0)) && !inNoEntry('亂寫', t(9, 0)));
+  });
+  await test('不進場時段：該時段內不開新倉', async () => {
+    const w = world(), S = await loop(w, futCfg({ noEntry: '15:00-05:00' }), 700, MON), tr = S.acct.fut.trades; assert(tr.length > 0);
+    tr.filter(t => /買進訊號|放空訊號/.test(t.reason)).forEach(t => assert(inDay(t.t), '不進場時段出現新倉 ' + new Date(t.t + 8 * 3600e3).toISOString()));
+  });
+  await test('波動倍數停損：ATR 計算與出場', () => {
+    const bars = Array.from({ length: 30 }, (_, i) => ({ t: i * 900, o: 100, h: 110, l: 90, c: 100, v: 1 })); assert.strictEqual(Core.atr(bars, 14), 20); assert.strictEqual(Core.atr(bars.slice(0, 10), 14), null);
+    const cfg = futCfg({ unit: 'atr', sl: 1, tp: 3, trail: 0 }), S = { acct: { fut: Core.newAccount(100000) }, sym: { TMF: { atrNow: 100 } }, q: {}, errors: {}, events: [] }, T = makeTrader(cfg, S, 900, { TMF: cfg.symbols[0] }), s = Object.assign({}, DEF, cfg.symbols[0]);
+    T.order('fut', 'TMF', 1, 1, 40000, 0, '測試'); assert.strictEqual(S.sym.TMF.atr, 100);
+    T.riskBar('fut', s, { t: 900, o: 40000, h: 40050, l: 39950 }, S.sym.TMF); assert(S.acct.fut.pos.TMF, '50 點內不應出場');
+    T.riskBar('fut', s, { t: 1800, o: 39950, h: 39960, l: 39880 }, S.sym.TMF); assert(!S.acct.fut.pos.TMF && /停損/.test(S.acct.fut.trades[1].reason));
   });
   let base;
   await test('引擎：期交所 1 分 K 合成 K 棒並產生交易', async () => {

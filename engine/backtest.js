@@ -51,7 +51,7 @@ function simulate(bars, s0, m, cfg, sec, opt) {
   for (let i = 0; i < eq.length; i += step) curve.push(r2((eq[i] / a.cash0 - 1) * 100));
   if (eq.length) curve.push(r2((end / a.cash0 - 1) * 100));
   return { type: s.type, label: LABEL(s), ret: r2((end / a.cash0 - 1) * 100), maxDD: r2(maxDD * 100), trades: closed.length,
-    win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, curve };
+    win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, closedPnl: Math.round(gain - loss), curve };
 }
 
 async function backtest(opt) {
@@ -69,6 +69,8 @@ async function backtest(opt) {
         const base = Array.from(map.values()).sort((x, y) => x.t - y.t), lastT = base.length ? base[base.length - 1].t : 0;
         const H = opt.hist && opt.hist.tf === tf ? opt.hist.bars[s.id] || [] : [];
         bars = base.concat(H.filter(k => k[0] > lastT).map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 })));
+        const live = (opt.state && opt.state.tf === tf && opt.state.sym && opt.state.sym[s.id] && opt.state.sym[s.id].series) || [], lt = bars.length ? bars[bars.length - 1].t : 0, nowS = out.updated / 1000;
+        bars = bars.concat(live.filter(x => x.t > lt && x.t + sec <= nowS).map(x => ({ t: x.t, o: x.o, h: x.h, l: x.l, c: x.c, v: 0 })));
         if (bars.length < WARM + 50) throw new Error('期貨的歷史 K 線是系統每天自己存下來的，目前只有 ' + bars.length + ' 根，至少要 ' + (WARM + 50) + ' 根（約 2 個交易日）才能回測');
       } else bars = s.market === 'crypto' ? await cryptoHist(f, s.id, tf, sec) : (await twBars(f, s.id, tf, sec, '60d')).bars;
       const nowSec = out.updated / 1000; bars = bars.filter(b => b.t + sec <= nowSec);
@@ -95,9 +97,29 @@ async function backtest(opt) {
         }).sort((x, y) => (y.ok - x.ok) || (y.score - x.score));
         rec = rank[0] && rank[0].ok ? 0 : null;
       }
+      /* 參數敏感度：把目前策略的每個參數往上往下調，看結果會不會大幅翻轉。差一點就由賺轉賠的參數最不可靠 */
+      let sens = null, track = null;
+      if (s.on || opt.rankAll) {
+        sens = []; const pts = s.market === 'fut' && cur.unit === 'pts', rd = v => (pts ? Math.round(v) : Math.round(v * 100) / 100);
+        const vary = (key, label, vals, unit) => { vals = [...new Set(vals)].filter(v => v > 0); if (vals.length < 2) return;
+          sens.push({ key, label, unit: unit || '', cur: cur[key], rows: vals.map(v => { const o = {}; o[key] = v; const r = simulate(bars, Object.assign({}, cur, o), s.market, cfg, sec); return { v, ret: r.ret, maxDD: r.maxDD, trades: r.trades }; }) }); };
+        const u = pts ? '點' : '%', mul = x => [0.5, 0.75, 1, 1.25, 1.5].map(k => rd(x * k));
+        if (+cur.sl > 0) vary('sl', '停損', mul(+cur.sl), u); if (+cur.tp > 0) vary('tp', '停利', mul(+cur.tp), u); if (+cur.trail > 0) vary('trail', '移動停利', mul(+cur.trail), u);
+        if (+cur.dayTrades > 0) vary('dayTrades', '單日進場上限', [cur.dayTrades - 1, cur.dayTrades, cur.dayTrades + 1, cur.dayTrades + 2], '次');
+        if (cur.type === 'ma' || (cur.type === 'combo' && (cur.use || ['ma']).indexOf('ma') >= 0)) {
+          vary('fast', '短均線', [cur.fast - 2, cur.fast, cur.fast + 3, cur.fast + 5].filter(v => v >= 2 && v < cur.slow), '根'); vary('slow', '長均線', [cur.slow - 5, cur.slow, cur.slow + 10, cur.slow + 20].filter(v => v > cur.fast), '根'); }
+        /* 實際與回測對照：從這組設定開始實際運作那一刻起，回測應該做出的交易 vs 引擎實際做的交易 */
+        const ss = opt.state && opt.state.sym && opt.state.sym[s.id], since = ss && ss.liveSince;
+        if (s.on && since) {
+          const sinceSec = since / 1000, idx = bars.findIndex(x => x.t + sec > sinceSec), acct = opt.state.acct && opt.state.acct[s.market];
+          const act = ((acct && acct.trades) || []).filter(t => t.id === s.id && t.t >= since && t.pnl != null);
+          track = { since, actTrades: act.length, actPnl: Math.round(act.reduce((x, t) => x + t.pnl, 0)), expTrades: 0, expPnl: 0, bars: 0 };
+          if (idx >= WARM && bars.length - idx >= 1) { const e = simulate(bars.slice(idx - WARM), cur, s.market, cfg, sec); track.expTrades = e.trades; track.expPnl = e.closedPnl; track.bars = bars.length - idx; }
+        }
+      }
       const first = bars[WARM].c, lastC = bars[bars.length - 1].c;
       out.results.push({ market: s.market, id: s.id, name: s.name || '', bars: bars.length - WARM, from: bars[WARM].t, to: bars[bars.length - 1].t + sec,
-        hold: Math.round((lastC / first - 1) * 10000) / 100, guard: +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, pct: cur.pct, lots: s.market === 'fut' ? cur.lots : null, rows, rank, rec });
+        hold: Math.round((lastC / first - 1) * 10000) / 100, guard: +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, pct: cur.pct, lots: s.market === 'fut' ? cur.lots : null, rows, rank, rec, sens, track });
     } catch (e) { const msg = String((e && e.message) || e); out.results.push({ market: s.market, id: s.id, error: s.market === 'tw' && /429|403/.test(msg) ? '回測失敗：Yahoo 財經拒絕 GitHub 主機的連線（' + msg + '），目前拿不到台股歷史 K 線' : (s.market === 'fut' ? '' : '回測失敗：') + msg }); }
   }
   return out;
@@ -108,7 +130,8 @@ if (require.main === module) {
   const cfg = JSON.parse(fs.readFileSync(process.argv[3] || 'config.json', 'utf8'));
   let hist = null; try { hist = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2] || 'data/backtest.json'), 'hist.json'), 'utf8')); } catch (e) {}
   let hist5 = null; try { hist5 = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2] || 'data/backtest.json'), 'hist5.json'), 'utf8')); } catch (e) {}
-  backtest({ config: cfg, hist, hist5 }).then(r => {
+  let state = null; try { state = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2] || 'data/backtest.json'), 'state.json'), 'utf8')); } catch (e) {}
+  backtest({ config: cfg, hist, hist5, state }).then(r => {
     fs.writeFileSync(process.argv[2] || 'data/backtest.json', JSON.stringify(r));
     r.results.forEach(x => console.log(x.id, x.error || x.rows.map(o => o.label + ' ' + o.ret + '%').join('、')));
   }).catch(e => { console.error(e); process.exit(1); });

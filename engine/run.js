@@ -7,7 +7,7 @@ const FUT = { TXF: { name: '臺指期', mult: 200 }, MXF: { name: '小型臺指'
 const DEF = { on: false, type: 'ma', fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80,
   buy: { l: 'close', op: 'xup', r: 'ma20', rv: 0 }, sell: { l: 'close', op: 'xdn', r: 'ma20', rv: 0 },
   pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false,
-  unit: 'pct', trail: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true };
+  unit: 'pct', trail: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '' };
 const UA = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
 const num = x => { const f = parseFloat(x); return isFinite(f) ? f : null; };
 
@@ -97,6 +97,16 @@ const INDN = { ma: '均線', kd: 'KD', rsi: 'RSI', macd: 'MACD' };
 function comboLabel(s) { const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd']; return '綜合 ' + use.map(u => INDN[u] || u).join('+') + '（' + Math.max(1, Math.min(use.length, Math.round(+s.need) || use.length)) + ' 票）'; }
 /* 交易日：期貨以 15:00 夜盤開盤為新的一天，其餘用台北日期 */
 function dayKey(m, tSec) { return new Date((tSec + 8 * 3600 + (m === 'fut' ? 9 * 3600 : 0)) * 1000).toISOString().slice(0, 10); }
+/* 不進場時段：'15:00-21:00, 08:45-09:15' 這種寫法（台北時間，可跨午夜）。回傳該時間是否落在任何一段內 */
+function inNoEntry(spec, tSec) {
+  if (!spec) return false; const d = new Date((tSec + 8 * 3600) * 1000), hm = d.getUTCHours() * 60 + d.getUTCMinutes();
+  for (const part of String(spec).split(/[,，、;；\s]+/)) {
+    const m = part.match(/^(\d{1,2}):?(\d{2})\s*[-~–]\s*(\d{1,2}):?(\d{2})$/); if (!m) continue;
+    const a = +m[1] * 60 + +m[2], b = +m[3] * 60 + +m[4];
+    if (a <= b ? (hm >= a && hm < b) : (hm >= a || hm < b)) return true;
+  }
+  return false;
+}
 /* 這根期貨 K 棒屬於夜盤嗎？是不是該盤最後一根？ */
 function futBarInfo(t, sec) {
   const d = new Date((t + 8 * 3600) * 1000), hm = d.getUTCHours() * 60 + d.getUTCMinutes(), day = hm >= 525 && hm < 825;
@@ -124,7 +134,7 @@ function makeTrader(cfg, S, sec, byId) {
     if (!r.ok) { S.errors[id] = '下單失敗：' + r.msg; return false; }
     const t = r.trade, ss = S.sym[id] || (S.sym[id] = {}), np = posOf(m, id), nq = np ? np.qty : 0;
     const flipped = prev === 0 || Math.sign(prev) !== Math.sign(nq);
-    if (!np) ss.best = null; else if (flipped) ss.best = t.price;
+    if (!np) { ss.best = null; ss.atr = null; } else if (flipped) { ss.best = t.price; ss.atr = ss.atrNow || null; }
     const key = dayKey(m, tSec); if (!ss.day || ss.day.key !== key) ss.day = { key, pnl: 0, entries: 0 };
     if (t.pnl != null) ss.day.pnl += t.pnl;
     if (nq !== 0 && (flipped || Math.abs(nq) > Math.abs(prev))) ss.day.entries++;
@@ -146,22 +156,24 @@ function makeTrader(cfg, S, sec, byId) {
     if (why && ss.day && ss.day.key === key && !ss.day.blocked) { ss.day.blocked = true; ev(spec(m, s.id).name + ' ' + why + '，今天不再進場'); }
     return !why;
   };
-  const actOn = (m, s, ss, sig, price, tSec) => {
+  const actOn = (m, s, ss, sig, price, tSec, canEnter) => {
+    if (canEnter == null) canEnter = true;
     const id = s.id; let qty = posOf(m, id) ? posOf(m, id).qty : 0; const both = m === 'fut' && s.dir === 'both';
     if (sig === 'buy') {
       if (qty < 0) { if (!order(m, id, 1, -qty, price, tSec, label(s) + ' 回補')) return; qty = 0; }
-      if (qty === 0 && canOpen(m, s, ss, tSec)) { const n = sizeFor(m, s, price); if (n > 0) order(m, id, 1, n, price, tSec, label(s) + ' 買進訊號'); else S.errors[id] = '買進訊號：資金不足以買進最小單位'; }
+      if (qty === 0 && canEnter && canOpen(m, s, ss, tSec)) { const n = sizeFor(m, s, price); if (n > 0) order(m, id, 1, n, price, tSec, label(s) + ' 買進訊號'); else S.errors[id] = '買進訊號：資金不足以買進最小單位'; }
     } else {
       if (qty > 0) { if (!order(m, id, -1, qty, price, tSec, label(s) + ' 賣出訊號')) return; qty = 0; }
-      if (qty === 0 && both && canOpen(m, s, ss, tSec)) order(m, id, -1, sizeFor(m, s, price), price, tSec, label(s) + ' 放空訊號');
+      if (qty === 0 && both && canEnter && canOpen(m, s, ss, tSec)) order(m, id, -1, sizeFor(m, s, price), price, tSec, label(s) + ' 放空訊號');
     }
   };
   /* 用一根 K 棒的高低點檢查停損、停利與移動停利；同一根都碰到時保守地先算停損。
      期貨可用點數（unit: 'pts'），其餘用百分比 */
   const riskBar = (m, s, b, ss) => {
     const p = posOf(m, s.id); if (!p) { ss.best = null; return; }
-    const d = Math.sign(p.qty), q = Math.abs(p.qty), tSec = b.t + sec, pts = m === 'fut' && s.unit === 'pts', u = pts ? ' 點' : '%';
-    const dist = v => (+v > 0 ? (pts ? +v : p.avg * v / 100) : null);
+    /* 距離單位：點數（期貨）、ATR 倍數（以進場當下的波動為準）、或百分比 */
+    const d = Math.sign(p.qty), q = Math.abs(p.qty), tSec = b.t + sec, pts = m === 'fut' && s.unit === 'pts', byAtr = s.unit === 'atr' && ss.atr > 0, u = pts ? ' 點' : byAtr ? ' 倍波動' : '%';
+    const dist = v => (+v > 0 ? (pts ? +v : byAtr ? v * ss.atr : s.unit === 'atr' ? p.avg * 0.01 * v : p.avg * v / 100) : null);
     const slD = dist(s.sl), tpD = dist(s.tp), trD = dist(s.trail);
     if (ss.best == null) ss.best = p.avg;
     let stop = slD != null ? p.avg - d * slD : null, why = '停損 ' + s.sl + u;
@@ -179,7 +191,11 @@ function makeTrader(cfg, S, sec, byId) {
     if (info && s.night === false && info.night) return;
     riskBar(m, s, b, ss);
     if (info && info.last && (s.flat || s.night === false)) { const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), b.c, b.t + sec, '收盤前平倉'); return; }
-    if (!S.acct[m].halt && !(ss.cool && b.t < ss.cool)) { const sig = Core.signal(bars, i, s, ref); if (sig) actOn(m, s, ss, sig, b.c, b.t + sec); }
+    if (!S.acct[m].halt && !(ss.cool && b.t < ss.cool)) {
+      const sig = Core.signal(bars, i, s, ref); if (!sig) return;
+      ss.atrNow = Core.atr(bars, 14, i);
+      actOn(m, s, ss, sig, b.c, b.t + sec, !inNoEntry(s.noEntry, b.t + sec));
+    }
   };
   return { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev };
 }
@@ -226,6 +242,8 @@ async function runOnce(opt) {
   };
   for (const s of syms) {
     const m = s.market, id = s.id; const ss = S.sym[id] || (S.sym[id] = {});
+    /* 記錄這組策略設定從什麼時候開始實際運作，供「實際與回測對照」使用 */
+    if (s.on) { const o = Object.assign({}, s); delete o.name; delete o.on; const hsh = JSON.stringify(o) + '|' + tf; if (ss.cfgHash !== hsh) { ss.cfgHash = hsh; ss.liveSince = now; } } else ss.cfgHash = null;
     try {
       let bars, ref = null, fq = null, sess = null;
       if (m === 'fut') {
@@ -317,7 +335,7 @@ async function runOnce(opt) {
   S.updated = now; S.runs = (S.runs || 0) + 1;
   return S;
 }
-module.exports = { runOnce, makeTrader, twBars, getJson, TF, DEF, futBars, FUT, comboLabel };
+module.exports = { runOnce, makeTrader, twBars, getJson, TF, DEF, futBars, FUT, comboLabel, inNoEntry };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';

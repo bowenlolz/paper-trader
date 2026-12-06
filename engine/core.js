@@ -44,6 +44,12 @@ const Core = (function () {
     }
     return { K, D };
   }
+  /* 平均真實區間（ATR）：最近 n 根 K 棒的平均波動幅度，取第 i 根當下的值 */
+  function atr(bars, n, i) {
+    if (i == null) i = bars.length - 1; if (i < n) return null; let sum = 0;
+    for (let j = i - n + 1; j <= i; j++) { const b = bars[j], pc = bars[j - 1].c; sum += Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc)); }
+    return sum / n;
+  }
   function macd(c) {
     const a = ema(c, 12), b = ema(c, 26);
     const dif = c.map((_, i) => (a[i] != null && b[i] != null ? a[i] - b[i] : null));
@@ -197,6 +203,6 @@ const Core = (function () {
     return e;
   }
 
-  return { sma, ema, rsi, kd, macd, indicators, signal, newAccount, costs, execute, equity };
+  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
