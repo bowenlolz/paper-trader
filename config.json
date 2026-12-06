@@ -13,7 +13,7 @@
     "twTax": 0.003,
     "etfTax": 0.001,
     "futFee": 50,
-    "futTaxRate": 2e-05
+    "futTaxRate": 0.00002
   },
   "slipBps": 2,
   "margin": {
