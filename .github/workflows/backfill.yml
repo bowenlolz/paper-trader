@@ -1,0 +1,38 @@
+name: 回補期貨歷史資料
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 22 * * 5'
+  push:
+    branches: [main]
+    paths: ['engine/backfill.js', '.github/workflows/backfill.yml']
+permissions:
+  contents: write
+concurrency:
+  group: paper-trade
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取出 data 分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --quiet --depth 1 --branch data "$URL" data-out 2>/dev/null; then
+            rm -rf data-out && mkdir data-out && cd data-out
+            git init --quiet -b data && git remote add origin "$URL"
+          fi
+      - name: 下載並彙整期交所每筆成交資料
+        run: node engine/backfill.js data-out/hist5.json
+      - name: 用新資料重跑回測
+        run: node engine/backtest.js data-out/backtest.json config.json
+      - name: 存回結果
+        run: |
+          cd data-out
+          git add -A
+          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "backfill $(date -u +%FT%TZ)" || exit 0
+          git push --quiet origin data

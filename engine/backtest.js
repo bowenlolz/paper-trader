@@ -5,6 +5,7 @@ const Core = require('./core.js');
 const path = require('path');
 const { twBars, getJson, TF, DEF, FUT, makeTrader } = require('./run.js');
 const DAYS = 60, WIN = 300, WARM = 60;
+/* 期貨回測資料：期交所公開的前 30 個交易日每筆成交資料（hist5.json） */
 const LABEL = s => ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, kd: 'KD 交叉', rsi: 'RSI 超買超賣', macd: 'MACD 交叉', custom: '自訂條件' }[s.type]);
 
 async function cryptoHist(f, id, tf, sec) {
@@ -53,8 +54,13 @@ async function backtest(opt) {
     try {
       let bars;
       if (s.market === 'fut') {
+        /* 期交所回補的 5 分 K 彙整成設定週期，再接上引擎每天自己存的 K 線 */
+        const map = new Map();
+        ((opt.hist5 && opt.hist5.bars && opt.hist5.bars[s.id]) || []).forEach(k => { const t = k[0] - k[0] % sec, x = map.get(t);
+          if (!x) map.set(t, { t, o: k[1], h: k[2], l: k[3], c: k[4], v: 0 }); else { if (k[2] > x.h) x.h = k[2]; if (k[3] < x.l) x.l = k[3]; x.c = k[4]; } });
+        const base = Array.from(map.values()).sort((x, y) => x.t - y.t), lastT = base.length ? base[base.length - 1].t : 0;
         const H = opt.hist && opt.hist.tf === tf ? opt.hist.bars[s.id] || [] : [];
-        bars = H.map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 }));
+        bars = base.concat(H.filter(k => k[0] > lastT).map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 })));
         if (bars.length < WARM + 50) throw new Error('期貨的歷史 K 線是系統每天自己存下來的，目前只有 ' + bars.length + ' 根，至少要 ' + (WARM + 50) + ' 根（約 2 個交易日）才能回測');
       } else bars = s.market === 'crypto' ? await cryptoHist(f, s.id, tf, sec) : (await twBars(f, s.id, tf, sec, '60d')).bars;
       const nowSec = out.updated / 1000; bars = bars.filter(b => b.t + sec <= nowSec);
@@ -77,7 +83,8 @@ module.exports = { backtest, simulate };
 if (require.main === module) {
   const cfg = JSON.parse(fs.readFileSync(process.argv[3] || 'config.json', 'utf8'));
   let hist = null; try { hist = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2] || 'data/backtest.json'), 'hist.json'), 'utf8')); } catch (e) {}
-  backtest({ config: cfg, hist }).then(r => {
+  let hist5 = null; try { hist5 = JSON.parse(fs.readFileSync(path.join(path.dirname(process.argv[2] || 'data/backtest.json'), 'hist5.json'), 'utf8')); } catch (e) {}
+  backtest({ config: cfg, hist, hist5 }).then(r => {
     fs.writeFileSync(process.argv[2] || 'data/backtest.json', JSON.stringify(r));
     r.results.forEach(x => console.log(x.id, x.error || x.rows.map(o => o.label + ' ' + o.ret + '%').join('、')));
   }).catch(e => { console.error(e); process.exit(1); });
