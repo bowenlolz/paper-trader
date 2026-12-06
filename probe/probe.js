@@ -1,32 +1,30 @@
 'use strict';
-/* 診斷用：從 GitHub 主機測試各行情來源，結果寫到 data 分支的 probe.json */
-const fs = require('fs');
-const UA = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
-async function hit(name, url, opts) {
-  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 15000);
-  try { const r = await fetch(url, Object.assign({ signal: ac.signal }, opts || {})); const text = await r.text(); return { name, status: r.status, len: text.length, head: text.slice(0, 1800), tail: text.slice(-400), text }; }
-  catch (e) { return { name, error: String(e && e.message || e) }; } finally { clearTimeout(t); }
-}
-const post = body => ({ method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, UA), body: JSON.stringify(body) });
-(async () => {
-  const out = { at: new Date().toISOString(), results: [] };
-  const base = 'https://mis.taifex.com.tw/futures/api/';
-  const ids = {};
-  for (const mt of ['0', '1']) {
-    const r = await hit('quoteList mt=' + mt, base + 'getQuoteList', post({ MarketType: mt, SymbolType: 'F', KindID: '1', CID: 'TMF', ExpireMonth: '', RowSize: '全部', PageNo: '', SortColumn: '', AscDesc: 'A' }));
-    try { const j = JSON.parse(r.text); const row = j.RtData.QuoteList.find(x => /^TMF.+-[FM]$/.test(x.SymbolID) && x.SymbolID.indexOf('/') < 0); if (row) { ids[mt] = row.SymbolID; r.row = row; } } catch (e) {}
-    out.results.push(r);
-  }
-  out.ids = ids;
-  for (const mt of ['0', '1']) {
-    const sid = ids[mt]; if (!sid) continue;
-    for (const ep of ['getChartData1M', 'getChartData5M', 'getChartData1D', 'getQuoteDetail']) {
-      out.results.push(await hit(ep + ' ' + sid, base + ep, post(ep === 'getQuoteDetail' ? { SymbolID: [sid] } : { SymbolID: sid })));
+/* 診斷用：測試期交所「每筆成交資料」下載檔的格式，結果寫到 data 分支的 probe.json */
+const fs = require('fs'); const { execSync } = require('child_process');
+const sh = c => { try { return execSync(c, { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024 }); } catch (e) { return 'ERR ' + String(e.message).slice(0, 300); } };
+const out = { at: new Date().toISOString(), days: [] };
+for (const d of ['2026_12_04', '2026_12_03', '2026_10_26']) {
+  const url = 'https://www.taifex.com.tw/file/taifex/Dailydownload/DailydownloadCSV/Daily_' + d + '.zip';
+  const code = sh('curl -sL -A "Mozilla/5.0" -o /tmp/d.zip -w "%{http_code} %{size_download} %{content_type}" "' + url + '"');
+  const r = { d, http: code, list: sh('unzip -l /tmp/d.zip | tail -4') };
+  if (/^200/.test(code) && !/ERR/.test(r.list)) {
+    sh('unzip -p /tmp/d.zip > /tmp/d.csv');
+    const txt = fs.readFileSync('/tmp/d.csv', 'latin1'); const lines = txt.split(/\r?\n/);
+    r.lines = lines.length; r.head = lines.slice(0, 4);
+    const codes = {}, months = {}, pick = []; let prevT = null;
+    for (let i = 1; i < lines.length; i++) {
+      const c = lines[i].split(','); if (c.length < 6) continue; const pc = c[1].trim(); codes[pc] = (codes[pc] || 0) + 1;
+      if (pc !== 'TMF') continue; const mo = c[2].trim(); months[mo] = (months[mo] || 0) + (+c[5] || 0);
+      const t = c[3].trim();
+      if (pick.length < 3 || (prevT && Math.abs(+t - +prevT) > 20000 && pick.length < 40)) pick.push(lines[i]);
+      prevT = t;
     }
+    r.codes = Object.keys(codes).filter(k => /^(TX|MTX|TMF|TE|MX\d|TX\d)$/.test(k)).map(k => k + ':' + codes[k]).join(' ');
+    r.ncodes = Object.keys(codes).length; r.tmfMonths = months; r.tmfSamples = pick.slice(0, 14);
+    const tm = lines.filter(l => { const c = l.split(','); return c.length > 5 && c[1].trim() === 'TMF' && /^\d{6}$/.test(c[2].trim()); });
+    r.tmfFirst = tm.slice(0, 2); r.tmfLast = tm.slice(-2); r.tmfDates = [...new Set(tm.map(l => l.split(',')[0].trim()))];
+    const byDate = {}; tm.forEach(l => { const c = l.split(','); const k = c[0].trim(); const t = c[3].trim(); const o = byDate[k] || (byDate[k] = { min: t, max: t, n: 0 }); if (t < o.min) o.min = t; if (t > o.max) o.max = t; o.n++; }); r.tmfByDate = byDate;
   }
-  out.results.push(await hit('twse mis 2330', 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_2330.tw&json=1&delay=0', { headers: Object.assign({ Referer: 'https://mis.twse.com.tw/stock/index.jsp' }, UA) }));
-  out.results.push(await hit('yahoo 2330', 'https://query2.finance.yahoo.com/v8/finance/chart/2330.TW?interval=15m&range=5d', { headers: UA }));
-  out.results.forEach(r => { delete r.text; });
-  fs.writeFileSync(process.argv[2] || 'probe.json', JSON.stringify(out, null, 1));
-  out.results.forEach(r => console.log(r.name, r.status || r.error, r.len || ''));
-})();
+  out.days.push(r);
+}
+fs.writeFileSync(process.argv[2] || 'probe.json', JSON.stringify(out, null, 1)); console.log(JSON.stringify(out).slice(0, 1500));
