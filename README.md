@@ -1,6 +1,11 @@
 # 模擬交易台（雲端版）
 
-用 GitHub Actions 每 5 分鐘跑一次的模擬（紙上）交易系統。行情是真的，資金是虛擬的。
+**看盤頁：<https://bowenlolz.github.io/paper-trader/>**
+
+在 GitHub Actions 上自動執行的模擬（紙上）交易系統，以台指期微台為主，也支援台股與加密貨幣。行情是真的，資金是虛擬的。
+
+- 完整成交紀錄：<https://raw.githubusercontent.com/bowenlolz/paper-trader/data/archive/trades.csv>
+- 執行紀錄：<https://github.com/bowenlolz/paper-trader/actions>
 
 ## 檔案
 
