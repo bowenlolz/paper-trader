@@ -203,6 +203,203 @@ const Core = (function () {
     return e;
   }
 
-  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity };
+  /* 價格格式化（用於事件紀錄與顯示，避免浮點尾數如 45793.366841999996） */
+  function fmtPrice(m, p) {
+    if (p == null || !isFinite(p)) return '—';
+    const dp = m === 'tw' ? 2 : m === 'fut' ? 0 : Math.abs(p) >= 100 ? 2 : Math.abs(p) >= 1 ? 4 : 6;
+    return Number(p).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  }
+
+  /* 交易日：期貨以 15:00 夜盤開盤為新的一天，其餘用台北日期 */
+  function dayKey(m, tSec) {
+    return new Date((tSec + 8 * 3600 + (m === 'fut' ? 9 * 3600 : 0)) * 1000).toISOString().slice(0, 10);
+  }
+
+  /* 不進場時段：'15:00-21:00, 08:45-09:15'（台北時間，可跨午夜） */
+  function inNoEntry(spec, tSec) {
+    if (!spec) return false;
+    const d = new Date((tSec + 8 * 3600) * 1000), hm = d.getUTCHours() * 60 + d.getUTCMinutes();
+    for (const part of String(spec).split(/[,，、;；\s]+/)) {
+      const m = part.match(/^(\d{1,2}):?(\d{2})\s*[-~–]\s*(\d{1,2}):?(\d{2})$/);
+      if (!m) continue;
+      const a = +m[1] * 60 + +m[2], b = +m[3] * 60 + +m[4];
+      if (a <= b ? (hm >= a && hm < b) : (hm >= a || hm < b)) return true;
+    }
+    return false;
+  }
+
+  /* 期貨 K 棒是否屬夜盤、是否為該盤最後一根 */
+  function futBarInfo(t, sec) {
+    const d = new Date((t + 8 * 3600) * 1000), hm = d.getUTCHours() * 60 + d.getUTCMinutes(), day = hm >= 525 && hm < 825;
+    const left = day ? 825 - hm : (300 - hm + 1440) % 1440;
+    return { night: !day, last: left * 60 <= sec };
+  }
+
+  /* 計算目前持倉生效中的停損、移動停利與停利價位（引擎與前端畫線共用） */
+  function riskLevels(m, s, pos, ss) {
+    if (!pos || !pos.qty) return null;
+    const d = Math.sign(pos.qty), best = ss && ss.best != null ? ss.best : pos.avg;
+    const pts = m === 'fut' && s.unit === 'pts', byAtr = s.unit === 'atr' && ss && ss.atr > 0;
+    const u = pts ? ' 點' : byAtr ? ' 倍波動' : '%';
+    const dist = v => (+v > 0 ? (pts ? +v : byAtr ? v * ss.atr : s.unit === 'atr' ? pos.avg * 0.01 * v : pos.avg * v / 100) : null);
+    const slD = dist(s.sl), tpD = dist(s.tp), trD = dist(s.trail);
+    let stop = slD != null ? pos.avg - d * slD : null;
+    let stopWhy = slD != null ? '停損 ' + s.sl + u : '';
+    let isTrail = false;
+    if (trD != null) {
+      const ts = best - d * trD;
+      if (stop == null || (d > 0 ? ts > stop : ts < stop)) {
+        stop = ts;
+        isTrail = true;
+        stopWhy = (d > 0 ? ts > pos.avg : ts < pos.avg) ? '移動停利 ' + s.trail + u : '移動停損 ' + s.trail + u;
+      }
+    }
+    const take = tpD != null ? pos.avg + d * tpD : null;
+    const takeWhy = tpD != null ? '停利 ' + s.tp + u : '';
+    return { d, best, stop, stopWhy, isTrail, take, takeWhy, unit: u };
+  }
+
+  /* 診斷第 i 根 K 棒各指標方向與投票進度（供前端即時訊號進度條顯示） */
+  function voteStatus(bars, i, s, ref) {
+    if (!bars || i < 1 || i >= bars.length) return { ready: false, type: s.type || 'ma', items: [], summary: 'K 棒資料不足' };
+    const g = indicators(bars, s, ref), type = s.type || 'ma';
+    const r2 = v => (v == null || !isFinite(v) ? '—' : Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2));
+    const fast = Math.max(1, +s.fast || 5), slow = Math.max(1, +s.slow || 20);
+    const indItem = u => {
+      if (u === 'ma') {
+        const a = g('ma' + fast)[i], b = g('ma' + slow)[i];
+        if (a == null || b == null) return { key: 'ma', label: '均線', dir: 'na', detail: '資料累積中' };
+        const dir = a > b ? 'up' : a < b ? 'dn' : 'flat';
+        return { key: 'ma', label: '均線', dir, detail: 'MA' + fast + ' ' + r2(a) + (a > b ? ' > ' : a < b ? ' < ' : ' = ') + 'MA' + slow + ' ' + r2(b) };
+      }
+      if (u === 'kd') {
+        const a = g('k')[i], b = g('d')[i];
+        if (a == null || b == null) return { key: 'kd', label: 'KD', dir: 'na', detail: '資料累積中' };
+        const dir = a > b ? 'up' : a < b ? 'dn' : 'flat';
+        return { key: 'kd', label: 'KD', dir, detail: 'K ' + r2(a) + (a > b ? ' > ' : a < b ? ' < ' : ' = ') + 'D ' + r2(b) };
+      }
+      if (u === 'rsi') {
+        const a = g('rsi')[i], lo = +s.rsiLo || 30, hi = +s.rsiHi || 70;
+        if (a == null) return { key: 'rsi', label: 'RSI', dir: 'na', detail: '資料累積中' };
+        const dir = type === 'combo' ? (a > 50 ? 'up' : a < 50 ? 'dn' : 'flat') : (a < lo ? 'up' : a > hi ? 'dn' : 'flat');
+        return { key: 'rsi', label: 'RSI', dir, detail: 'RSI' + (s.rsiN || 14) + ' ' + r2(a) + (type === 'combo' ? '（基準 50）' : '（區間 ' + lo + '–' + hi + '）') };
+      }
+      if (u === 'macd') {
+        const a = g('dif')[i], b = g('macd')[i];
+        if (a == null || b == null) return { key: 'macd', label: 'MACD', dir: 'na', detail: '資料累積中' };
+        const dir = a > b ? 'up' : a < b ? 'dn' : 'flat';
+        return { key: 'macd', label: 'MACD', dir, detail: 'DIF ' + r2(a) + (a > b ? ' > ' : a < b ? ' < ' : ' = ') + 'MACD ' + r2(b) };
+      }
+      return null;
+    };
+    if (type === 'combo') {
+      const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd'];
+      const need = Math.max(1, Math.min(use.length, Math.round(+s.need) || use.length));
+      const items = use.map(indItem).filter(Boolean);
+      const ready = items.every(x => x.dir !== 'na');
+      const up = items.filter(x => x.dir === 'up').length, dn = items.filter(x => x.dir === 'dn').length;
+      let summary = !ready ? '指標資料累積中' : up >= need ? '偏多達門檻（' + up + '/' + need + ' 票）' : dn >= need ? '偏空達門檻（' + dn + '/' + need + ' 票）' : '觀望中（多 ' + up + ' / 空 ' + dn + '，需 ' + need + ' 票）';
+      return { ready, type, up, dn, need, items, summary };
+    }
+    const it = indItem(type);
+    const items = it ? [it] : [];
+    const ready = items.length > 0 && items[0].dir !== 'na';
+    let summary = !ready ? '指標資料累積中' : it.dir === 'up' ? '偏多狀態' : it.dir === 'dn' ? '偏空狀態' : '中性觀望';
+    return { ready, type, up: it && it.dir === 'up' ? 1 : 0, dn: it && it.dir === 'dn' ? 1 : 0, need: 1, items, summary };
+  }
+
+  /* 精簡回測模擬（與 engine/backtest.js 相同規則，供看盤頁前端即時試算新參數） */
+  function simulatePreview(bars, s0, m, cfg, sec, opt) {
+    const FUTM = { TXF: 200, MXF: 50, TMF: 10 };
+    const DEF = { fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false, unit: 'pct', trail: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false };
+    const s = Object.assign({}, DEF, s0), id = s.id;
+    const warm = Math.min(60, Math.max(25, Math.floor(bars.length * 0.2)));
+    const a = newAccount(+(cfg.init && cfg.init[m]) || 0);
+    const sp = m === 'crypto' ? { id, market: m, name: id, mult: 1, short: false }
+      : m === 'tw' ? { id, market: m, name: id, mult: 1, short: false, etf: /^00/.test(id) }
+      : { id, market: m, name: id, mult: FUTM[id] || 1, short: true, margin: +(cfg.margin && cfg.margin[id]) || 0 };
+    const ss = {}; let lastPx = null;
+    const eqOf = () => equity(a, m, () => lastPx, () => sp);
+    const order = (side, qty, price, tSec, reason) => {
+      let fill = m === 'fut' && cfg.slipPts != null ? price + side * (+cfg.slipPts || 0) : price * (1 + side * (+cfg.slipBps || 0) / 10000);
+      if (m === 'fut') fill = side > 0 ? Math.ceil(fill) : Math.floor(fill);
+      else if (m === 'tw') fill = Math.round(fill * 100) / 100;
+      else fill = Math.round(fill * 1e6) / 1e6;
+      const prev = a.pos[id] ? a.pos[id].qty : 0;
+      const r = execute(a, sp, side, qty, fill, tSec * 1000, reason, cfg.fees);
+      if (!r.ok) return false;
+      const t = r.trade, np = a.pos[id], nq = np ? np.qty : 0, flipped = prev === 0 || Math.sign(prev) !== Math.sign(nq);
+      if (!np) { ss.best = null; ss.atr = null; } else if (flipped) { ss.best = t.price; ss.atr = ss.atrNow || null; }
+      const key = dayKey(m, tSec); if (!ss.day || ss.day.key !== key) ss.day = { key, pnl: 0, entries: 0 };
+      if (t.pnl != null) ss.day.pnl += t.pnl;
+      if (nq !== 0 && (flipped || Math.abs(nq) > Math.abs(prev))) ss.day.entries++;
+      return true;
+    };
+    const sizeFor = p => {
+      if (m === 'fut') return Math.max(1, Math.floor(+s.lots || 1));
+      const budget = Math.min(eqOf() * (+s.pct || 0) / 100, a.cash * 0.995); if (budget <= 0) return 0;
+      if (m === 'crypto') return Math.floor(budget / p * 1e6) / 1e6;
+      const lot = s.odd ? 1 : 1000; return Math.floor(budget / p / lot) * lot;
+    };
+    const canOpen = tSec => {
+      const key = dayKey(m, tSec), d = ss.day && ss.day.key === key ? ss.day : { pnl: 0, entries: 0 };
+      if (+s.dayLoss > 0 && d.pnl <= -s.dayLoss) return false;
+      if (+s.dayTrades > 0 && d.entries >= s.dayTrades) return false;
+      return true;
+    };
+    let peak = a.cash0, maxDD = 0, gPeak = a.cash0, halts = 0; const eq = [];
+    const ddLimit = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, coolSec = Math.max(1, +(cfg.risk && cfg.risk.cooldownHours) || 24) * 3600;
+    const winN = 300;
+    for (let i = warm; i < bars.length; i++) {
+      const lo = Math.max(0, i - winN + 1), win = bars.slice(lo, i + 1), b = bars[i];
+      lastPx = b.c;
+      if (a.halt && b.t >= a.halt.until && !a.pos[id]) { delete a.halt; gPeak = eqOf(); }
+      const info = m === 'fut' ? futBarInfo(b.t, sec) : null;
+      if (!(info && s.night === false && info.night)) {
+        const p = a.pos[id];
+        if (p) {
+          if (ss.best == null) ss.best = p.avg;
+          const lv = riskLevels(m, s, p, ss);
+          const hitStop = lv && lv.stop != null && (lv.d > 0 ? b.l <= lv.stop : b.h >= lv.stop);
+          const hitTake = lv && lv.take != null && (lv.d > 0 ? b.h >= lv.take : b.l <= lv.take);
+          if (hitStop) { const pr = lv.d > 0 ? Math.min(b.o, lv.stop) : Math.max(b.o, lv.stop); if (order(-lv.d, Math.abs(p.qty), pr, b.t + sec, lv.stopWhy) && !/停利/.test(lv.stopWhy)) ss.cool = b.t + 5 * sec; }
+          else if (hitTake) { const pr = lv.d > 0 ? Math.max(b.o, lv.take) : Math.min(b.o, lv.take); order(-lv.d, Math.abs(p.qty), pr, b.t + sec, lv.takeWhy); }
+          else ss.best = lv.d > 0 ? Math.max(ss.best, b.h) : Math.min(ss.best, b.l);
+        }
+        if (info && info.last && (s.flat || s.night === false)) {
+          const p2 = a.pos[id]; if (p2) order(-Math.sign(p2.qty), Math.abs(p2.qty), b.c, b.t + sec, '收盤前平倉');
+        } else if (!a.halt && !(ss.cool && b.t < ss.cool)) {
+          const sig = signal(win, win.length - 1, s, null);
+          if (sig) {
+            ss.atrNow = atr(win, 14, win.length - 1);
+            let qty = a.pos[id] ? a.pos[id].qty : 0; const both = m === 'fut' && s.dir === 'both';
+            const canEnter = !s.pauseNew && !inNoEntry(s.noEntry, b.t + sec);
+            if (sig === 'buy') {
+              if (qty < 0 && order(1, -qty, b.c, b.t + sec, '回補')) qty = 0;
+              if (qty === 0 && canEnter && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(1, n, b.c, b.t + sec, '買進'); }
+            } else {
+              if (qty > 0 && order(-1, qty, b.c, b.t + sec, '賣出')) qty = 0;
+              if (qty === 0 && both && canEnter && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(-1, n, b.c, b.t + sec, '放空'); }
+            }
+          }
+        }
+      }
+      const e = eqOf(); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
+      if (opt && opt.noGuard) continue;
+      if (e > gPeak) gPeak = e;
+      if (!a.halt && ddLimit > 0 && gPeak > 0 && (gPeak - e) / gPeak * 100 >= ddLimit) { a.halt = { until: b.t + sec + coolSec }; halts++; }
+      if (a.halt && a.pos[id]) order(-Math.sign(a.pos[id].qty), Math.abs(a.pos[id].qty), b.c, b.t + sec, '回撤保護');
+    }
+    const closed = a.trades.filter(t => t.pnl != null), wins = closed.filter(t => t.pnl > 0);
+    const gain = wins.reduce((x, t) => x + t.pnl, 0), loss = closed.filter(t => t.pnl <= 0).reduce((x, t) => x - t.pnl, 0);
+    const end = eq.length ? eq[eq.length - 1] : a.cash0, r2 = x => Math.round(x * 100) / 100;
+    const step = Math.max(1, Math.ceil(eq.length / 120)), curve = [];
+    for (let i = 0; i < eq.length; i += step) curve.push(r2((eq[i] / a.cash0 - 1) * 100));
+    if (eq.length) curve.push(r2((end / a.cash0 - 1) * 100));
+    return { bars: Math.max(0, bars.length - warm), ret: r2((end / a.cash0 - 1) * 100), maxDD: r2(maxDD * 100), trades: closed.length,
+      win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, curve };
+  }
+
+  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity, fmtPrice, dayKey, inNoEntry, futBarInfo, riskLevels, voteStatus, simulatePreview };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

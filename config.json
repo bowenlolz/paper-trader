@@ -146,5 +146,9 @@
     "maxDrawdownPct": 10,
     "cooldownHours": 24
   },
+  "dailyReport": {
+    "on": true,
+    "hour": 14
+  },
   "slipPts": 2
 }

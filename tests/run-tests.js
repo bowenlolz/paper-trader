@@ -149,6 +149,50 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     assert(!x.error, x.error); assert(x.rank && x.rank.length === 20); x.rank.forEach(k => assert(Number.isFinite(k.ret) && Number.isFinite(k.maxDD) && k.trades >= 0));
     const bars = rows.map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 })), s = Object.assign({}, DEF, c.symbols[0]);
     const g = simulate(bars, s, 'fut', c, 300), n = simulate(bars, s, 'fut', c, 300, { noGuard: true }); assert(g.halts >= 1, '應該觸發回撤保護'); assert.strictEqual(n.halts, 0);
+    const pv = Core.simulatePreview(bars, s, 'fut', c, 300);
+    assert.strictEqual(pv.ret, g.ret, '前端試算報酬應與後端回測完全一致'); assert.strictEqual(pv.trades, g.trades); assert.strictEqual(pv.maxDD, g.maxDD);
+  });
+  await test('新功能：價格格式化、停損停利線、即時訊號進度', () => {
+    assert.strictEqual(Core.fmtPrice('crypto', 45793.366841999996), '45,793.37');
+    assert.strictEqual(Core.fmtPrice('fut', 40705), '40,705');
+    const lv = Core.riskLevels('fut', { unit: 'pts', sl: 200, tp: 600, trail: 300 }, { qty: 1, avg: 40000 }, { best: 40500 });
+    assert.strictEqual(lv.stop, 40200); assert(lv.isTrail); assert.strictEqual(lv.take, 40600);
+    const wave = Array.from({ length: 50 }, (_, i) => { const c = 100 + i * 0.5; return { t: i * 900, o: c, h: c + 1, l: c - 1, c, v: 1 }; });
+    const vs = Core.voteStatus(wave, wave.length - 1, { type: 'combo', use: ['ma', 'kd'], need: 2, fast: 5, slow: 20 });
+    assert(vs.ready && vs.items.length === 2 && vs.up >= 1);
+  });
+  await test('新功能：獨立暫停開新倉（pauseNew）與手動指令佇列（commands）', async () => {
+    const w = world(), c = futCfg({ pauseNew: true });
+    w.now = MON;
+    let S = await runOnce({ fetch: w.fetch, config: c, state: null, now: w.now });
+    assert.strictEqual(S.acct.fut.trades.length, 0);
+    c.commands = [{ id: 'cmd1', market: 'fut', symbol: 'TMF', action: 'buy', qty: 1, ts: w.now }];
+    w.now += 60000;
+    S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now });
+    assert(S.acct.fut.pos.TMF && S.acct.fut.pos.TMF.qty === 1, '手動買進應成交');
+    assert(S.doneCmds.includes('cmd1'));
+    w.now += 60000;
+    S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now });
+    assert.strictEqual(S.acct.fut.pos.TMF.qty, 1, '已完成指令不可重複執行');
+    c.commands.push({ id: 'cmd2', market: 'fut', symbol: 'TMF', action: 'close', ts: w.now });
+    w.now += 60000;
+    S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now });
+    assert(!S.acct.fut.pos.TMF, '手動平倉應清空庫存');
+    assert(S.log.every(x => x.m && !/\.\d{6,}/.test(x.text)), '事件應標記市場且無長浮點尾數');
+  });
+  await test('新功能：每日績效日報與保證金不足回測提示', async () => {
+    const w = world(), c = futCfg({ on: false }); c.dailyReport = { on: true, hour: 14 };
+    const t14 = Date.UTC(2026, 11, 7, 6, 5, 0); // 台北 14:05
+    w.now = t14;
+    let S = await runOnce({ fetch: w.fetch, config: c, state: null, now: w.now });
+    assert(S.events.some(x => /每日績效日報/.test(x)), '應產生每日績效日報');
+    w.now += 300000;
+    S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now });
+    assert(!S.events.some(x => /每日績效日報/.test(x)), '同日不應重複發送日報');
+    const c2 = futCfg({ id: 'MXF' }); c2.init.fut = 100000;
+    const rows = Array.from({ length: 200 }, (_, i) => [1700000000 + i * 900, 40000, 40020, 39980, 40010]);
+    const bt = await backtest({ config: c2, hist5: { bars: { MXF: rows } }, fetch: async () => { throw new Error('不應連線'); } });
+    assert(bt.results[0].note && /保證金/.test(bt.results[0].note), '保證金不足應附說明');
   });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
