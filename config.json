@@ -31,7 +31,7 @@
       "market": "fut",
       "id": "TMF",
       "on": true,
-      "type": "ma",
+      "type": "combo",
       "fast": 5,
       "slow": 20,
       "lots": 1,
@@ -43,7 +43,12 @@
       "dayLoss": 5000,
       "dayTrades": 6,
       "flat": false,
-      "night": true
+      "night": true,
+      "use": [
+        "ma",
+        "kd"
+      ],
+      "need": 2
     },
     {
       "market": "fut",
