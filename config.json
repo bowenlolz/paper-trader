@@ -13,7 +13,7 @@
     "twTax": 0.003,
     "etfTax": 0.001,
     "futFee": 50,
-    "futTaxRate": 2e-05,
+    "futTaxRate": 0.00002,
     "futFeeBy": {
       "TXF": 50,
       "MXF": 25,
@@ -90,13 +90,18 @@
       "market": "crypto",
       "id": "BTCUSDT",
       "on": true,
-      "type": "rsi",
+      "type": "combo",
       "rsiN": 14,
       "rsiLo": 30,
       "rsiHi": 70,
       "pct": 20,
       "sl": 2,
-      "tp": 4
+      "tp": 4,
+      "use": [
+        "ma",
+        "kd"
+      ],
+      "need": 2
     },
     {
       "market": "crypto",
