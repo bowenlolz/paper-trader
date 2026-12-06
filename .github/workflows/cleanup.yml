@@ -1,0 +1,30 @@
+name: 每月整理資料分支
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '40 20 1 * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup.yml']
+permissions:
+  contents: write
+concurrency:
+  group: paper-trade
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 只保留最新狀態，清掉 data 分支的舊歷史
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git clone --quiet --depth 1 --branch data "$URL" data-out
+          cd data-out
+          test -s state.json
+          git checkout --quiet --orphan fresh
+          git add -A
+          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "snapshot $(date -u +%FT%TZ)（已清理舊歷史）"
+          git push --quiet --force origin fresh:data
