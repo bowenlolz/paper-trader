@@ -313,6 +313,9 @@ if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';
   const cfg = JSON.parse(fs.readFileSync(process.argv[3] || 'config.json', 'utf8'));
   let state = null; try { state = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (e) {}
+  /* 每分鐘觸發時，沒有新 K 棒、沒有成交也沒有事件就不存檔，避免 data 分支每分鐘多一筆紀錄 */
+  const snap = st => JSON.stringify([Object.keys((st && st.sym) || {}).sort().map(k => [k, st.sym[k].lastEval]), ['crypto', 'tw', 'fut'].map(m => (st && st.acct && st.acct[m] ? [st.acct[m].trades.length, Object.keys(st.acct[m].pos).length, !!st.acct[m].halt] : 0))]);
+  const before = snap(state), lastCommit = (state && state.commitT) || 0;
   runOnce({ config: cfg, state }).then(async S => {
     /* 手機通知：Discord webhook 或 Telegram 機器人，金鑰放在 GitHub Secrets */
     const env = process.env, chan = { discord: !!env.DISCORD_WEBHOOK_URL, telegram: !!(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) };
@@ -325,6 +328,11 @@ if (require.main === module) {
       if (chan.discord) { S.notifyStatus.discord = await post(env.DISCORD_WEBHOOK_URL, { content: text.slice(0, 1900) }); console.log('discord', S.notifyStatus.discord); }
       if (chan.telegram) { S.notifyStatus.telegram = await post('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/sendMessage', { chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 3900) }); console.log('telegram', S.notifyStatus.telegram); }
     }
+    const nowMs = Date.now(), tp = new Date(nowMs + 8 * 3600e3), hm = tp.getUTCHours() * 60 + tp.getUTCMinutes(), wd = tp.getUTCDay();
+    const active = (cfg.symbols || []).some(x => x.on && (x.market === 'crypto' || (x.market === 'fut' && futSession(nowMs)) || (x.market === 'tw' && wd >= 1 && wd <= 5 && hm >= 540 && hm <= 815)));
+    const due = nowMs - lastCommit >= (active ? 5 : 60) * 60000;
+    if (!(lines.length || before !== snap(S) || due)) { console.log('沒有新 K 棒或事件，這次不存檔'); return; }
+    S.commitT = nowMs;
     fs.writeFileSync(out, JSON.stringify(S));
     /* 期貨沒有免費歷史 K 線，所以把每天抓到的 K 棒存檔，供回測使用（累積到一定數量才寫檔，避免檔案頻繁變動） */
     try {

@@ -76,6 +76,16 @@ match /users/{uid}/apps/{app} {
 
 Actions 的「策略回測」會抓過去 60 天的 K 線，把每個商品目前的策略和其他幾種策略各跑一遍，結果顯示在看盤頁最下方。修改 `config.json` 後會自動重跑，也可以手動執行。台指期的歷史資料來自期交所公開的「前 30 個交易日期貨每筆成交資料」，由「回補期貨歷史資料」工作每週下載彙整成 5 分 K，再接上引擎每天自己存的 K 線。
 
+## 準時觸發（cron-job.org）
+
+GitHub 內建排程常延遲到約一小時一次。要即時執行，用 cron-job.org 每分鐘呼叫一次：
+
+- POST `https://api.github.com/repos/<帳號>/<repo>/actions/workflows/trade.yml/dispatches`
+- 標頭 `Authorization: Bearer <權杖>`、`Accept: application/vnd.github+json`，內容 `{"ref":"main"}`
+- 權杖為 fine-grained token，只給這個 repo 的 Actions 讀寫權限
+
+引擎每分鐘執行，但只有出現新 K 棒、成交或事件時才存檔（平時每 5 分鐘、休市時每 60 分鐘存一次報價）。
+
 ## 限制
 
 - GitHub 排程最短 5 分鐘，而且常延遲數分鐘，尖峰時可能跳過。引擎每次會補判斷漏掉的 K 棒，但做不到逐筆停損。
