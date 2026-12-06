@@ -334,6 +334,19 @@ if (require.main === module) {
     if (!(lines.length || before !== snap(S) || due)) { console.log('沒有新 K 棒或事件，這次不存檔'); return; }
     S.commitT = nowMs;
     fs.writeFileSync(out, JSON.stringify(S));
+    /* 完整成交紀錄另外存檔：state 只留最近 500 筆，每月整理 data 分支歷史後也不會遺失 */
+    try {
+      const path = require('path'), dir = path.join(path.dirname(out), 'archive'); fs.mkdirSync(dir, { recursive: true });
+      const jp = path.join(dir, 'trades.json'); let all = []; try { all = JSON.parse(fs.readFileSync(jp, 'utf8')); } catch (e) {}
+      const key = t => [t.m, t.t, t.id, t.side, t.qty, t.price].join('|'), seen = new Set(all.map(key)); let add = 0;
+      for (const m of ['crypto', 'tw', 'fut']) for (const t of S.acct[m].trades) { const r = { m, t: t.t, id: t.id, name: t.name, side: t.side, qty: t.qty, price: t.price, fee: t.fee, tax: t.tax, pnl: t.pnl, reason: t.reason }; if (!seen.has(key(r))) { seen.add(key(r)); all.push(r); add++; } }
+      if (add || !fs.existsSync(path.join(dir, 'trades.csv'))) {
+        all.sort((a, b) => a.t - b.t); fs.writeFileSync(jp, JSON.stringify(all));
+        const MK = { crypto: '加密貨幣', tw: '台股', fut: '期貨' }, q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+        const tpe = ms => new Date(ms + 8 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
+        fs.writeFileSync(path.join(dir, 'trades.csv'), '\ufeff' + [['時間(台北)', '市場', '商品', '買賣', '數量', '成交價', '手續費', '稅', '損益', '原因']].concat(all.map(t => [tpe(t.t), MK[t.m], t.name, t.side > 0 ? '買' : '賣', t.qty, t.price, t.fee, t.tax, t.pnl == null ? '' : t.pnl, t.reason])).map(r => r.map(q).join(',')).join('\r\n') + '\r\n');
+      }
+    } catch (e) { console.error('archive', e.message); }
     /* 期貨沒有免費歷史 K 線，所以把每天抓到的 K 棒存檔，供回測使用（累積到一定數量才寫檔，避免檔案頻繁變動） */
     try {
       const hp = require('path').join(require('path').dirname(out), 'hist.json'); let H = null; try { H = JSON.parse(fs.readFileSync(hp, 'utf8')); } catch (e) {}

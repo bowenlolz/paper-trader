@@ -155,7 +155,7 @@ a{color:var(--accent)}
         <p style="margin:6px 0"><b>Discord（較簡單）</b></p><ol><li>在自己的 Discord 伺服器開一個頻道，進頻道設定 → 整合 → Webhook → 新 Webhook → 複製 Webhook 網址</li><li>用瀏覽器開 <a id="seclink" target="_blank" rel="noopener">repo 的 Secrets 設定頁</a>，按 New repository secret</li><li>Name 填 <code>DISCORD_WEBHOOK_URL</code>，Secret 貼上網址，儲存</li></ol>
         <p style="margin:6px 0"><b>Telegram</b></p><ol><li>找 @BotFather 建立機器人，取得 token；先傳一則訊息給你的機器人</li><li>同一個 Secrets 頁新增 <code>TELEGRAM_BOT_TOKEN</code> 與 <code>TELEGRAM_CHAT_ID</code>（你的聊天 ID）</li></ol>
         <div class="muted" style="font-size:12px">設定後下一次執行會先傳一則「通知已連線」。會通知的事：成交、停損停利、單日上限、回撤保護、換月、排程中斷、行情連續失敗。網址和 token 不要貼在 config.json 或聊天裡。</div></details></section>
-    <section class="panel wide"><h2>成交紀錄</h2><div class="tablebox" id="trades"></div></section>
+    <section class="panel wide"><h2>成交紀錄 <a id="csvlink" class="btn sm" target="_blank" rel="noopener" style="display:none">完整紀錄 CSV</a></h2><div class="tablebox" id="trades"></div></section>
     <section class="panel wide"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
   </div>
   <p class="foot">成交以 K 棒收盤價加滑價模擬，停損停利用 K 棒高低點判斷；GitHub 的排程常會延遲數分鐘，實際市場還有排隊、漲跌停與流動性問題。結果僅供練習與驗證策略，不構成投資建議。</p>
@@ -228,6 +228,7 @@ function render(){
   const ed=$('#edit'); if(gh){ed.href='https://github.com/'+gh.owner+'/'+gh.repo+'/edit/main/config.json'; ed.style.display='';} else ed.style.display='none';
   const lg=(S.log||[]).slice(-12).reverse(); $('#evlog').innerHTML=lg.length?'<table><tbody>'+lg.map(x=>'<tr><td class="num" style="width:1%">'+dtFmt.format(x.t)+'</td><td class="l" style="white-space:normal">'+esc(x.text)+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">還沒有事件。成交、風控觸發、換月或異常都會記在這裡。</div>';
   const nt=$('#ntag'),nn=S.notify||{},on=nn.discord||nn.telegram; nt.textContent=on?'通知已啟用：'+[nn.discord?'Discord':'',nn.telegram?'Telegram':''].filter(Boolean).join('、'):'通知未設定'; nt.className='tag'+(on?' on':'');
+  const cl=$('#csvlink'); if(gh){ cl.href='https://raw.githubusercontent.com/'+gh.owner+'/'+gh.repo+'/data/archive/trades.csv'; cl.style.display=''; }
   const sl=$('#seclink'); if(gh) sl.href='https://github.com/'+gh.owner+'/'+gh.repo+'/settings/secrets/actions';
   showView(); drawChart(); drawEq();
 }
