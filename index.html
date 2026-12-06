@@ -124,6 +124,11 @@ details.panel summary{cursor:pointer;font-weight:700;font-size:14px}
 .savebar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 .cfg details{margin-top:10px;font-size:13px}.cfg details summary{cursor:pointer;color:var(--accent)}.cfg ol{padding-left:20px;margin:6px 0}
 .cfg input[type=password],.cfg input[type=text]{width:100%}
+.rpgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}.rpgrid div{background:var(--panel);padding:8px 10px}.rpgrid .k{font-size:12px;color:var(--muted)}.rpgrid .v{font-weight:600}
+@media (min-width:760px){.rpgrid{grid-template-columns:repeat(6,1fr)}}
+.rpcols{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}@media (min-width:860px){.rpcols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.rpcols h3{margin:0 0 4px;font-size:13px}#ddcv{display:block;width:100%;height:110px}
+.btn.danger{border-color:var(--up);color:var(--up);background:transparent}
 .status{font-size:12px;color:var(--muted)} .status.stale{color:var(--warn)}
 .eqbox canvas{display:block;width:100%;height:110px}
 .cfg{font-size:13px} .cfg td,.cfg th{white-space:normal}
@@ -139,6 +144,7 @@ a{color:var(--accent)}
   </header>
   <div class="feedmsg" id="errs"></div>
   <div class="halt" id="halt" style="display:none"></div>
+  <div class="halt" id="pausebar" style="display:none"></div>
   <div class="tabs" role="tablist" id="tabs">
     <button role="tab" data-m="crypto">加密貨幣</button><button role="tab" data-m="tw">台股</button><button role="tab" data-m="fut">台指期</button>
   </div>
@@ -162,6 +168,7 @@ a{color:var(--accent)}
         <p style="margin:6px 0"><b>Telegram</b></p><ol><li>找 @BotFather 建立機器人，取得 token；先傳一則訊息給你的機器人</li><li>同一個 Secrets 頁新增 <code>TELEGRAM_BOT_TOKEN</code> 與 <code>TELEGRAM_CHAT_ID</code>（你的聊天 ID）</li></ol>
         <div class="muted" style="font-size:12px">設定後下一次執行會先傳一則「通知已連線」。會通知的事：成交、停損停利、單日上限、回撤保護、換月、排程中斷、行情連續失敗。網址和 token 不要貼在 config.json 或聊天裡。</div></details></section>
     <section class="panel wide"><h2>成交紀錄 <a id="csvlink" class="btn sm" target="_blank" rel="noopener" style="display:none">完整紀錄 CSV</a></h2><div class="tablebox" id="trades"></div></section>
+    <section class="panel wide"><h2>績效報表 <span class="muted" style="font-weight:400" id="rpmeta"></span></h2><div id="report"></div></section>
     <section class="panel wide"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
   </div>
   <p class="foot">成交以 K 棒收盤價加滑價模擬，停損停利用 K 棒高低點判斷；GitHub 的排程常會延遲數分鐘，實際市場還有排隊、漲跌停與流動性問題。結果僅供練習與驗證策略，不構成投資建議。</p>
@@ -173,7 +180,7 @@ a{color:var(--accent)}
 'use strict';
 const $=s=>document.querySelector(s);
 const MK={crypto:'加密貨幣',tw:'台股',fut:'台指期'}; const FUTM={TXF:200,MXF:50,TMF:10}; const TF={'5m':300,'15m':900,'30m':1800,'1h':3600};
-let S=null,C=null,E=null,cfgDirty=false,BT=null,market='fut',sel={};
+let S=null,C=null,E=null,cfgDirty=false,BT=null,AR=null,market='fut',sel={};
 try{const h=location.hash.slice(1); if(MK[h]) market=h;}catch(e){}
 const gh=(function(){const m=location.hostname.match(/^([^.]+)\.github\.io$/); const repo=location.pathname.split('/').filter(Boolean)[0]; return m&&repo?{owner:m[1],repo:repo}:null;})();
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -205,6 +212,7 @@ async function load(){
   srcs.push('data/state.json?t='+Date.now());
   let ok=false; for(const u of srcs){ try{ const j=await getJson(u); if(j&&j.acct){S=j; ok=true; break;} }catch(e){} }
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','backtest.json')); if(j&&j.results){BT=j; break;} }catch(e){} }
+  for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','archive/trades.json')); if(Array.isArray(j)){AR=j; break;} }catch(e){} }
   renderBT();
   if(!ok&&!S){ $('#status').textContent='還沒有資料'; $('#status').className='status stale'; $('#errs').textContent='引擎還沒跑過第一次。請到 GitHub 的 Actions 頁面啟用排程，或手動執行一次「模擬交易」。'; return; }
   render();
@@ -236,6 +244,7 @@ function render(){
   const nt=$('#ntag'),nn=S.notify||{},on=nn.discord||nn.telegram; nt.textContent=on?'通知已啟用：'+[nn.discord?'Discord':'',nn.telegram?'Telegram':''].filter(Boolean).join('、'):'通知未設定'; nt.className='tag'+(on?' on':'');
   const cl=$('#csvlink'); if(gh){ cl.href='https://raw.githubusercontent.com/'+gh.owner+'/'+gh.repo+'/data/archive/trades.csv'; cl.style.display=''; }
   const sl=$('#seclink'); if(gh) sl.href='https://github.com/'+gh.owner+'/'+gh.repo+'/settings/secrets/actions';
+  renderReport(); renderPause();
   showView(); drawChart(); drawEq();
 }
 let toastT=null; function toast(t){const e=$('#toast'); e.textContent=t; e.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>e.classList.remove('show'),3600);}
@@ -315,25 +324,71 @@ function renderCfg(){
     '<form class="addrow" id="addsymf"><input id="addsym" type="text" autocomplete="off" aria-label="加入標的" placeholder="'+(m==='crypto'?'加入交易對，例如 SOLUSDT':'加入股票代號，例如 2454')+'"><button class="btn" type="submit">加入</button></form>';
   box.innerHTML=(cards||'<div class="empty">這個市場還沒有標的</div>')+add+
     '<div class="field"><label for="r-dd">回撤保護上限 % / 暫停小時</label><span class="pair"><input type="number" min="0" step="0.5" id="r-dd" data-r="maxDrawdownPct" value="'+esc(E.risk.maxDrawdownPct)+'" style="width:76px;text-align:right"><input type="number" min="1" step="1" data-r="cooldownHours" value="'+esc(E.risk.cooldownHours)+'" style="width:76px;text-align:right" aria-label="暫停小時"></span></div>'+
-    '<div class="savebar"><button type="button" class="btn pri" id="savecfg">儲存設定</button><span class="muted" id="cfgstate" style="font-size:12px">'+(cfgDirty?'有未儲存的變更':'打勾的標的會自動操盤')+'</span></div>'+
+    '<div class="savebar"><button type="button" class="btn pri" id="savecfg">儲存設定</button>'+(C&&C.paused?'':'<button type="button" class="btn danger" id="panic">緊急：全部平倉並暫停</button>')+'<span class="muted" id="cfgstate" style="font-size:12px">'+(cfgDirty?'有未儲存的變更':'打勾的標的會自動操盤')+'</span></div>'+
     '<details id="tokbox"'+(!getTok()||wasOpen||ACC.err?' open':'')+'><summary>帳號登入與 GitHub 權杖</summary>'+accHtml()+'<p style="margin:10px 0 4px"><b>GitHub 權杖</b>（整個帳號只需要設定一次）</p><ol><li>用瀏覽器開 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a></li><li>Repository access 選 Only select repositories，挑 paper-trader</li><li>Permissions → Repository permissions → Contents 設為 Read and write</li><li>產生後把權杖貼到下面</li></ol><div class="addrow"><input type="password" id="tok" autocomplete="off" aria-label="GitHub 權杖" placeholder="'+(getTok()?'已儲存權杖，貼上新的可以更換':'貼上 github_pat_ 開頭的權杖')+'"><button type="button" class="btn" id="savetok">記住</button></div><div class="muted" style="font-size:12px">已登入時權杖會存到你的帳號（只有你的帳號讀得到），沒登入時只存在這台裝置的瀏覽器。兩種都不會上傳到 repo。</div></details>';
 }
 function markDirty(){ cfgDirty=true; const e=$('#cfgstate'); if(e) e.textContent='有未儲存的變更'; }
-async function saveCfg(){
-  if(!gh) return toast('這個頁面不是從 GitHub Pages 開啟，無法儲存');
-  const tok=getTok(); if(!tok){ $('#tokbox').open=true; return toast('請先登入帳號，或設定 GitHub 權杖'); }
-  const btn=$('#savecfg'); btn.disabled=true; btn.textContent='儲存中…';
+async function saveCfg(obj){
+  const only=!!obj; obj=obj||E;
+  if(!gh){ toast('這個頁面不是從 GitHub Pages 開啟，無法儲存'); return false; }
+  const tok=getTok(); if(!tok){ $('#tokbox').open=true; toast('請先登入帳號，或設定 GitHub 權杖'); return false; }
+  const btn=only?null:$('#savecfg'); if(btn){ btn.disabled=true; btn.textContent='儲存中…'; }
   try{
     const api='https://api.github.com/repos/'+gh.owner+'/'+gh.repo+'/contents/config.json', hd={Authorization:'Bearer '+tok,Accept:'application/vnd.github+json'};
     const cur=await fetch(api+'?ref=main&t='+Date.now(),{headers:hd,cache:'no-store'});
     if(cur.status===401) throw new Error('權杖無效或已過期');
     if(!cur.ok) throw new Error('讀不到設定檔（HTTP '+cur.status+'），請確認權杖有這個 repo 的 Contents 權限');
-    const sha=(await cur.json()).sha, text=JSON.stringify(E,null,2)+'\n', bytes=new TextEncoder().encode(text); let bin=''; bytes.forEach(b=>{bin+=String.fromCharCode(b);});
+    const sha=(await cur.json()).sha, text=JSON.stringify(obj,null,2)+'\n', bytes=new TextEncoder().encode(text); let bin=''; bytes.forEach(b=>{bin+=String.fromCharCode(b);});
     const r=await fetch(api,{method:'PUT',headers:hd,body:JSON.stringify({message:'從看盤頁更新自動操盤設定',content:btoa(bin),sha:sha,branch:'main'})});
     if(r.status===403||r.status===404) throw new Error('權杖沒有寫入權限，請把 Contents 設為 Read and write');
     if(!r.ok) throw new Error('儲存失敗（HTTP '+r.status+'）');
-    C=JSON.parse(text); cfgDirty=false; renderCfg(); if(S) render(); toast('已儲存，下一次排程（約 5 分鐘內）開始生效');
-  }catch(e){ toast(String(e.message||e)); btn.disabled=false; btn.textContent='儲存設定'; }
+    C=JSON.parse(text); if(!only){ cfgDirty=false; renderCfg(); if(S) render(); toast('已儲存，引擎會立刻執行一次並套用新設定'); } return true;
+  }catch(e){ toast(String(e.message||e)); if(btn){ btn.disabled=false; btn.textContent='儲存設定'; } return false; }
+}
+function tradesOf(m){ const st=(S&&S.acct[m].trades)||[]; if(!AR) return st; const map=new Map(); AR.filter(t=>t.m===m).concat(st).forEach(t=>map.set([t.t,t.id,t.side,t.qty,t.price].join('|'),t)); return Array.from(map.values()).sort((a,b)=>a.t-b.t); }
+const grp=r=>/移動停利/.test(r)?'移動停利':/停損/.test(r)?'停損':/停利/.test(r)?'停利':/回撤保護/.test(r)?'回撤保護':/緊急/.test(r)?'緊急平倉':/收盤前/.test(r)?'收盤前平倉':/結算/.test(r)?'到期結算':/回補|賣出訊號|手動/.test(r)?'訊號出場':'其他';
+function renderReport(){
+  const box=$('#report'); if(!box||!S) return; const m=market, all=tradesOf(m), cl=all.filter(t=>t.pnl!=null);
+  $('#rpmeta').textContent=cl.length?'共 '+cl.length+' 筆平倉':'';
+  if(!cl.length){ box.innerHTML='<div class="empty">還沒有平倉紀錄。開始交易後，這裡會出現每日損益、多空統計、出場原因和回撤歷史。</div>'; return; }
+  const sum=a=>a.reduce((x,t)=>x+t.pnl,0), w=cl.filter(t=>t.pnl>0), l=cl.filter(t=>t.pnl<=0), aw=w.length?sum(w)/w.length:0, al=l.length?-sum(l)/l.length:0;
+  let streak=0,mxs=0; cl.forEach(t=>{ if(t.pnl<=0){streak++; if(streak>mxs)mxs=streak;} else streak=0; });
+  const best=Math.max.apply(null,cl.map(t=>t.pnl)), worst=Math.min.apply(null,cl.map(t=>t.pnl));
+  const tile=(k,v,c)=>'<div><div class="k">'+k+'</div><div class="v num '+(c||'')+'">'+v+'</div></div>';
+  let h='<div class="rpgrid">'+tile('平均每筆獲利',signed(m,aw),'up')+tile('平均每筆虧損',signed(m,-al),'dn')+tile('賺賠比',al>0?nf(aw/al,2):'—')+tile('最長連續虧損',mxs+' 筆')+tile('單筆最大獲利',signed(m,best),cls(best))+tile('單筆最大虧損',signed(m,worst),cls(worst))+'</div>';
+  const side=[['多單',cl.filter(t=>t.side<0)],['空單',cl.filter(t=>t.side>0)]].filter(x=>x[1].length);
+  const tb=(head,rows)=>'<div class="tablebox"><table><thead><tr>'+head.map((x,i)=>'<th'+(i?'':' class="l"')+'>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
+  const days={}; cl.forEach(t=>{ const k=new Date(t.t+(m==='fut'?17:8)*3600e3).toISOString().slice(0,10); (days[k]=days[k]||[]).push(t); });
+  const dk=Object.keys(days).sort(); let cum=0; const drows=dk.map(k=>{ const p=sum(days[k]); cum+=p; return [k,days[k].length,p,cum]; });
+  const wk={}; cl.forEach(t=>{ const d=new Date(t.t+(m==='fut'?17:8)*3600e3); const mon=new Date(d.getTime()-((d.getUTCDay()+6)%7)*86400e3).toISOString().slice(5,10); (wk[mon]=wk[mon]||[]).push(t); });
+  const g={}; cl.forEach(t=>{ const k=grp(t.reason||''); (g[k]=g[k]||[]).push(t); });
+  h+='<div class="rpcols"><div><h3>每日損益'+(m==='fut'?'（交易日，夜盤算隔天）':'')+'</h3>'+tb(['日期','筆數','當日損益','累計'],drows.slice(-10).reverse().map(r=>'<tr><td class="l num">'+r[0].slice(5)+'</td><td class="num">'+r[1]+'</td><td class="num '+cls(r[2])+'">'+signed(m,r[2])+'</td><td class="num '+cls(r[3])+'">'+signed(m,r[3])+'</td></tr>'))+'</div>'+
+    '<div><h3>每週損益</h3>'+tb(['週一日期','筆數','勝率','損益'],Object.keys(wk).sort().slice(-8).reverse().map(k=>{const a=wk[k],p=sum(a);return '<tr><td class="l num">'+k+'</td><td class="num">'+a.length+'</td><td class="num">'+nf(a.filter(t=>t.pnl>0).length/a.length*100,0)+'%</td><td class="num '+cls(p)+'">'+signed(m,p)+'</td></tr>';}))+'</div>'+
+    '<div><h3>多單與空單</h3>'+tb(['方向','筆數','勝率','損益'],side.map(x=>{const p=sum(x[1]);return '<tr><td class="l">'+x[0]+'</td><td class="num">'+x[1].length+'</td><td class="num">'+nf(x[1].filter(t=>t.pnl>0).length/x[1].length*100,0)+'%</td><td class="num '+cls(p)+'">'+signed(m,p)+'</td></tr>';}))+'</div>'+
+    '<div><h3>出場原因</h3>'+tb(['原因','筆數','損益'],Object.keys(g).sort((a,b)=>g[b].length-g[a].length).map(k=>{const p=sum(g[k]);return '<tr><td class="l">'+k+'</td><td class="num">'+g[k].length+'</td><td class="num '+cls(p)+'">'+signed(m,p)+'</td></tr>';}))+'</div></div>'+
+    '<h3 style="margin:12px 0 4px;font-size:13px">回撤歷史</h3><canvas id="ddcv"></canvas><div class="legend" id="ddnote"></div>';
+  box.innerHTML=h; drawDD();
+}
+function drawDD(){
+  const cv=$('#ddcv'); if(!cv||!S) return; const c=prep(cv); if(!c) return; const g=c.g,W=c.W,H=c.H,a=S.acct[market],eq=a.eq||[];
+  if(eq.length<2){ msg(c,'累積幾次執行後會出現回撤曲線'); return; }
+  let peak=a.cash0; const dd=eq.map(p=>{ if(p[1]>peak) peak=p[1]; return [p[0],peak>0?(peak-p[1])/peak*100:0]; }); const mx=Math.max.apply(null,dd.map(p=>p[1])), lim=(C&&C.risk&&+C.risk.maxDrawdownPct)||0, top=Math.max(mx,lim,1)*1.15;
+  const padR=78,t0=dd[0][0],t1=dd[dd.length-1][0],x=t=>(t-t0)/Math.max(1,t1-t0)*(W-padR-4)+2,y=v=>6+v/top*(H-12);
+  g.beginPath(); g.moveTo(x(t0),y(0)); dd.forEach(p=>g.lineTo(x(p[0]),y(p[1]))); g.lineTo(x(t1),y(0)); g.closePath(); g.globalAlpha=0.18; g.fillStyle=col('--dn'); g.fill(); g.globalAlpha=1;
+  g.beginPath(); dd.forEach((p,i)=>{ if(i) g.lineTo(x(p[0]),y(p[1])); else g.moveTo(x(p[0]),y(p[1])); }); g.strokeStyle=col('--dn'); g.lineWidth=1.5; g.stroke();
+  g.fillStyle=col('--muted'); g.textAlign='left'; g.fillText('0%',W-padR+6,y(0)+4); g.fillText('-'+nf(mx,2)+'%',W-padR+6,y(mx));
+  if(lim){ g.strokeStyle=col('--warn'); g.setLineDash([4,4]); g.beginPath(); g.moveTo(0,y(lim)); g.lineTo(W-padR,y(lim)); g.stroke(); g.setLineDash([]); g.fillStyle=col('--warn'); g.fillText('上限 '+lim+'%',W-padR+6,y(lim)); }
+  $('#ddnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，越往下代表離帳戶高點越遠'+(lim?'；虛線是回撤保護上限':'');
+}
+function renderPause(){
+  const bar=$('#pausebar'); if(!bar) return; const on=!!(C&&C.paused);
+  if(!on){ bar.style.display='none'; return; }
+  const left=S?['crypto','tw','fut'].reduce((n,m)=>n+Object.keys(S.acct[m].pos).length,0):0;
+  bar.style.display=''; bar.innerHTML='已緊急暫停：所有自動交易停止'+(S&&S.paused?(left?'，還有 '+left+' 個部位等開盤後平倉。':'，沒有未平倉部位。'):'，引擎下一次執行時生效。')+' <button type="button" class="btn sm" id="resume">恢復自動交易</button>';
+}
+async function setPaused(v){
+  if(!C) return; const obj=JSON.parse(JSON.stringify(C)); if(v) obj.paused=true; else delete obj.paused;
+  const ok=await saveCfg(obj); if(ok){ if(v) E.paused=true; else delete E.paused; renderPause(); renderCfg(); toast(v?'已送出緊急暫停，引擎約一分鐘內平倉並停止交易':'已恢復，下一次執行開始照常交易'); }
 }
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
   return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
@@ -353,8 +408,8 @@ function renderBT(){
         list.map((o,k)=>line(o,o.label===curLabel,hasRank?k:null)).join('')+
         '<tr><td class="muted">'+(r.lots?'同期間指數漲跌':'同期間單純持有（全額）')+'</td>'+pc(r.hold)+'<td colspan="'+(hasRank?7:4)+'"></td></tr>'; })()+
      '</tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
-   '<div class="hint">有開啟自動操盤的標的會列出策略排行：單一指標和各種綜合組合都用同一份資料、同樣的停損停利跑一遍，依「報酬÷最大回撤」排序。資料另外切成前 2/3 和後 1/3 各算一次，兩段都賺錢且交易滿 20 次才會標為推薦；只在其中一段賺錢的組合很可能只是剛好適合那段行情。按「套用」會把該策略帶到上方設定，還要按「儲存設定」才會生效。</div>'+
-   '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數，回測不含回撤保護。</div>';
+   '<div class="hint">有開啟自動操盤的標的會列出策略排行：單一指標和各種綜合組合都用同一份資料、同樣的停損停利跑一遍，依「報酬÷最大回撤」排序。回測已套用和正式引擎相同的回撤保護（達上限就平倉並暫停）。資料另外切成前 2/3 和後 1/3 各算一次，兩段都賺錢且交易滿 20 次才會標為推薦；只在其中一段賺錢的組合很可能只是剛好適合那段行情。按「套用」會把該策略帶到上方設定，還要按「儲存設定」才會生效。</div>'+
+   '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數。</div>';
 }
 let view='own',tvKey='',tvLoad=null;
 function loadTv(){ return tvLoad||(tvLoad=new Promise((res,rej)=>{const s=document.createElement('script'); s.src='https://s3.tradingview.com/tv.js'; s.onload=res; s.onerror=()=>{tvLoad=null; rej(new Error('load'));}; document.head.appendChild(s);})); }
@@ -403,6 +458,8 @@ function drawEq(){
   $('#eqnote').textContent=dFmt.format(t0*1000)+' 到 '+dFmt.format(t1*1000)+'，虛線為起始資金 '+money(m,a.cash0);
 }
 document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t) return; if(t.id==='savecfg') return saveCfg();
+  if(t.id==='panic'){ if(t.dataset.sure!=='1'){ t.dataset.sure='1'; t.textContent='再按一次確認：平掉所有部位並停止交易'; setTimeout(()=>{ if(t.isConnected){ t.dataset.sure=''; t.textContent='緊急：全部平倉並暫停'; } },5000); return; } t.disabled=true; t.textContent='送出中…'; return setPaused(true).then(()=>{ if(t.isConnected){ t.disabled=false; t.dataset.sure=''; t.textContent='緊急：全部平倉並暫停'; } }); }
+  if(t.id==='resume'){ t.disabled=true; return setPaused(false); }
   if(t.id==='savetok'){ const v=$('#tok').value.trim(); if(!v) return toast('請先貼上權杖'); let local=true; try{localStorage.setItem('pt.token',v);}catch(x){ local=false; }
     if(ACC.user){ accSaveTok(v).then(ok=>{ renderCfg(); toast(ok?'權杖已存到帳號，所有裝置登入後都能儲存設定':(local?'已記在這台裝置，但存到帳號失敗':'無法儲存權杖')); }); return; }
     if(!local) return toast('這個瀏覽器無法儲存權杖'); renderCfg(); return toast('已記住權杖，可以按「儲存設定」了'); }

@@ -196,7 +196,9 @@ async function runOnce(opt) {
   S.sym = S.sym || {}; S.q = S.q || {}; S.bars = S.bars || {};
   if (S.tf && S.tf !== tf) { for (const id in S.sym) { S.sym[id].lastEval = null; S.sym[id].series = []; } }
   S.tf = tf; S.errors = {}; S.notes = {};
-  const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s)).filter(s => s.market !== 'fut' || FUT[s.id]);
+  /* 緊急暫停（config 的 paused）：所有標的視為關閉、不判斷訊號，下面會把現有部位平掉 */
+  const paused = !!cfg.paused;
+  const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s, paused ? { on: false } : null)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
   S.events = [];
   if (S.updated && now - S.updated > 30 * 60000 && now - (S.gapT || 0) > 6 * 3600e3 && (S.gapT = now) && syms.some(s => s.on && (s.market === 'crypto' || (s.market === 'fut' && futSession(now) && futSession(S.updated)))))
@@ -285,6 +287,12 @@ async function runOnce(opt) {
       }
     } catch (e) { S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e); }
   }
+  if (paused) {
+    let left = 0;
+    for (const m of ['crypto', 'tw', 'fut']) for (const id of Object.keys(S.acct[m].pos)) { const p = S.acct[m].pos[id], qv = S.q[id]; if (qv && qv.live && qv.last != null && (m !== 'fut' || FUT[id])) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), qv.last, nowSec, '緊急平倉'); if (S.acct[m].pos[id]) left++; }
+    if (!S.pausedAt) { S.pausedAt = now; S.events.push('已收到緊急暫停：停止所有自動交易' + (left ? '，還有 ' + left + ' 個部位因為休市暫時無法平倉，開盤後會自動平掉' : '，目前沒有未平倉部位')); }
+  } else if (S.pausedAt) { delete S.pausedAt; S.events.push('已恢復自動交易'); }
+  S.paused = paused;
   /* 回撤保護：權益從最高點回落超過上限時，平倉並暫停該市場的自動交易 */
   const risk = cfg.risk || {}, ddLimit = +risk.maxDrawdownPct || 0, coolMs = Math.max(1, +risk.cooldownHours || 24) * 3600e3;
   for (const m of ['crypto', 'tw', 'fut']) {

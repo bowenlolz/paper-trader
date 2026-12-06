@@ -26,15 +26,23 @@ async function cryptoHist(f, id, tf, sec) {
   throw err;
 }
 
-function simulate(bars, s0, m, cfg, sec) {
+function simulate(bars, s0, m, cfg, sec, opt) {
   const s = Object.assign({}, DEF, s0), id = s.id;
   const S = { acct: {}, sym: {}, q: {}, errors: {}, events: [] }; S.acct[m] = Core.newAccount(+cfg.init[m] || 0);
   const byId = {}; byId[id] = s; const T = makeTrader(cfg, S, sec, byId), a = S.acct[m], ss = S.sym[id] = {};
   let peak = a.cash0, maxDD = 0; const eq = [];
+  /* 回撤保護與正式引擎相同：從高點回落達上限就平倉、暫停，冷卻結束後以當時權益重新起算 */
+  const ddLimit = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, coolSec = Math.max(1, +(cfg.risk && cfg.risk.cooldownHours) || 24) * 3600;
+  let gPeak = a.cash0, halts = 0;
   for (let i = WARM; i < bars.length; i++) {
-    const lo = Math.max(0, i - WIN + 1), win = bars.slice(lo, i + 1);
+    const lo = Math.max(0, i - WIN + 1), win = bars.slice(lo, i + 1), bar = bars[i];
+    if (a.halt && bar.t >= a.halt.until && !a.pos[id]) { delete a.halt; S.q[id] = Object.assign(S.q[id] || {}, { last: bar.c }); gPeak = T.equity(m); }
     T.stepBar(m, s, ss, win, win.length - 1, null);
     const e = T.equity(m); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
+    if (opt && opt.noGuard) continue;
+    if (e > gPeak) gPeak = e;
+    if (!a.halt && ddLimit > 0 && gPeak > 0 && (gPeak - e) / gPeak * 100 >= ddLimit) { a.halt = { until: bar.t + sec + coolSec }; halts++; }
+    if (a.halt && a.pos[id]) T.order(m, id, -Math.sign(a.pos[id].qty), Math.abs(a.pos[id].qty), bar.c, bar.t + sec, '回撤保護平倉');
   }
   const closed = a.trades.filter(t => t.pnl != null), wins = closed.filter(t => t.pnl > 0);
   const gain = wins.reduce((x, t) => x + t.pnl, 0), loss = closed.filter(t => t.pnl <= 0).reduce((x, t) => x - t.pnl, 0);
@@ -43,7 +51,7 @@ function simulate(bars, s0, m, cfg, sec) {
   for (let i = 0; i < eq.length; i += step) curve.push(r2((eq[i] / a.cash0 - 1) * 100));
   if (eq.length) curve.push(r2((end / a.cash0 - 1) * 100));
   return { type: s.type, label: LABEL(s), ret: r2((end / a.cash0 - 1) * 100), maxDD: r2(maxDD * 100), trades: closed.length,
-    win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), curve };
+    win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, curve };
 }
 
 async function backtest(opt) {
@@ -82,14 +90,14 @@ async function backtest(opt) {
         rank = cands.map(c => {
           const st = Object.assign({}, cur, { fast: cur.type === 'ma' || cur.type === 'combo' ? cur.fast : DEF.fast, slow: cur.type === 'ma' || cur.type === 'combo' ? cur.slow : DEF.slow }, c);
           const full = simulate(bars, st, s.market, cfg, sec), a = simulate(isBars, st, s.market, cfg, sec), z = simulate(oosBars, st, s.market, cfg, sec);
-          return { type: c.type, use: c.use || null, need: c.need || null, label: full.label, ret: full.ret, maxDD: full.maxDD, trades: full.trades, win: full.win, pf: full.pf, is: a.ret, oos: z.ret,
+          return { type: c.type, use: c.use || null, need: c.need || null, label: full.label, ret: full.ret, maxDD: full.maxDD, trades: full.trades, win: full.win, pf: full.pf, halts: full.halts, is: a.ret, oos: z.ret,
             score: full.maxDD > 0 ? Math.round(full.ret / full.maxDD * 100) / 100 : 0, ok: a.ret > 0 && z.ret > 0 && full.trades >= 20 };
         }).sort((x, y) => (y.ok - x.ok) || (y.score - x.score));
         rec = rank[0] && rank[0].ok ? 0 : null;
       }
       const first = bars[WARM].c, lastC = bars[bars.length - 1].c;
       out.results.push({ market: s.market, id: s.id, name: s.name || '', bars: bars.length - WARM, from: bars[WARM].t, to: bars[bars.length - 1].t + sec,
-        hold: Math.round((lastC / first - 1) * 10000) / 100, pct: cur.pct, lots: s.market === 'fut' ? cur.lots : null, rows, rank, rec });
+        hold: Math.round((lastC / first - 1) * 10000) / 100, guard: +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, pct: cur.pct, lots: s.market === 'fut' ? cur.lots : null, rows, rank, rec });
     } catch (e) { const msg = String((e && e.message) || e); out.results.push({ market: s.market, id: s.id, error: s.market === 'tw' && /429|403/.test(msg) ? '回測失敗：Yahoo 財經拒絕 GitHub 主機的連線（' + msg + '），目前拿不到台股歷史 K 線' : (s.market === 'fut' ? '' : '回測失敗：') + msg }); }
   }
   return out;

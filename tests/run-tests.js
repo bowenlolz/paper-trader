@@ -1,0 +1,139 @@
+'use strict';
+/* 自動化測試：不連外部網路，用假的行情來源驗證指標、帳務、引擎規則與回測。執行：node tests/run-tests.js */
+const assert = require('assert'); const path = require('path'); const fs = require('fs');
+const Core = require('../engine/core.js');
+const { runOnce, makeTrader, DEF } = require('../engine/run.js');
+const { simulate, backtest } = require('../engine/backtest.js');
+const baseCfg = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8'));
+const results = []; let failed = 0;
+async function test(name, fn) { try { await fn(); results.push('通過  ' + name); } catch (e) { failed++; results.push('失敗  ' + name + '\n      ' + String(e && e.stack || e).split('\n').slice(0, 3).join('\n      ')); } }
+const F = { cryptoRate: 0.001, twRate: 0.001425, twDisc: 1, twMin: 20, twTax: 0.003, etfTax: 0.001, futFee: 50, futTaxRate: 0.00002, futFeeBy: { TMF: 15 } };
+
+/* ---------- 假的期交所 ---------- */
+function world(opt) {
+  opt = opt || {}; const w = { now: 0 };
+  const p0 = t => Math.round(40600 * (1 + Math.sin(t / 20000) * 0.02 + Math.sin(t / 2500) * 0.004));
+  const off = () => (opt.rollAt && w.now >= opt.rollAt ? 120 : 0), code = () => (opt.rollAt && w.now >= opt.rollAt ? 'TMFA7' : 'TMFL6');
+  const price = t => p0(t) + off();
+  const tp = ms => { const d = new Date(ms + 8 * 3600e3); return { d, wd: d.getUTCDay(), hm: d.getUTCHours() * 60 + d.getUTCMinutes() }; };
+  const ymd = d => '' + d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0');
+  const sessStart = k => { let t = Math.floor(w.now / 60000) * 60000; for (let i = 0; i < 8000; i++, t -= 60000) { const x = tp(t); if (x.wd >= 1 && x.wd <= 5 && x.hm === (k === 'F' ? 525 : 900)) return t; } };
+  const chart = k => { const st = sessStart(k), len = k === 'F' ? 300 : 840, ticks = [];
+    for (let i = 1; i <= len; i++) { const end = st + i * 60000; if (end > w.now) break; const x = tp(end), o = price((end - 60000) / 1000), c = price(end / 1000);
+      ticks.push([String(x.d.getUTCHours()).padStart(2, '0') + String(x.d.getUTCMinutes()).padStart(2, '0') + '00', o + '.00', (Math.max(o, c) + 3) + '.00', (Math.min(o, c) - 3) + '.00', c + '.00', '10']); }
+    return { RtData: { SymbolID: code() + '-' + (k === 'F' ? 'F' : 'M'), Quote: { CDate: ymd(tp(st).d) }, Ticks: ticks } }; };
+  w.price = price;
+  w.fetch = async (url, o) => { let body; const b = o && o.body ? JSON.parse(o.body) : {};
+    if (url.includes('getQuoteList')) body = { RtData: { QuoteList: b.CID !== 'TMF' ? [] : [{ SymbolID: code() + '-' + (b.MarketType === '0' ? 'F' : 'M'), DispCName: '微臺指期', CLastPrice: price(w.now / 1000) + '.00', CTotalVolume: '1', CRefPrice: '40600.00' }] } };
+    else if (url.includes('getChartData1M')) body = chart(/-F$/.test(b.SymbolID) ? 'F' : 'M');
+    else if (url.includes('mis.twse')) { const id = url.match(/tse_(\w+)\.tw/)[1], x = tp(w.now), open = x.wd >= 1 && x.wd <= 5 && x.hm >= 540 && x.hm <= 810; body = { msgArray: [{ c: id, n: '測試', z: open ? (1000 * (1 + Math.sin(w.now / 6e6) * 0.03)).toFixed(2) : '-', y: '1000', tlong: String(open ? w.now - 5000 : w.now - 3600e3 * 20) }] }; }
+    else if (url.includes('klines')) { const cur = Math.floor(w.now / 1000 / 900) * 900; body = []; for (let t = cur - 299 * 900; t <= cur; t += 900) { const o = 60000 * (1 + Math.sin(t / 54000) * 0.03), c = 60000 * (1 + Math.sin((t + 900) / 54000) * 0.03); body.push([t * 1000, '' + o, '' + Math.max(o, c) * 1.0005, '' + Math.min(o, c) * 0.9995, '' + c, '5']); } }
+    else return { ok: false, status: 429, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => body }; };
+  return w;
+}
+async function loop(w, cfg, runs, start, hook) { let S = null; w.now = start;
+  for (let i = 0; i < runs; i++) { if (hook) hook(i, S, cfg); S = JSON.parse(JSON.stringify(await runOnce({ fetch: w.fetch, config: cfg, state: S, now: w.now }))); w.now += (i % 9 === 4 ? 1500 : 300) * 1000 + 11000; }
+  return S; }
+const futCfg = over => { const c = baseCfg(); c.symbols = [Object.assign({ market: 'fut', id: 'TMF', on: true, type: 'ma', fast: 5, slow: 20, lots: 1, dir: 'both', unit: 'pts', sl: 200, tp: 600, trail: 300, dayLoss: 0, dayTrades: 0, flat: false, night: true }, over || {})]; c.init.fut = 100000; c.risk = { maxDrawdownPct: 0, cooldownHours: 24 }; delete c.paused; return c; };
+const MON = Date.UTC(2026, 11, 7, 0, 50, 0); // 週一 08:50 台北
+const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCHours() * 60 + d.getUTCMinutes(); return hm >= 525 && hm <= 825; };
+
+(async () => {
+  await test('指標：均線、EMA、RSI、KD、MACD', () => {
+    assert.deepStrictEqual(Core.sma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
+    assert.strictEqual(Core.rsi(Array.from({ length: 30 }, (_, i) => 100 + i), 14)[29], 100);
+    const e = Core.ema([1, 2, 3, 4, 5, 6], 3); assert.strictEqual(e[2], 2); assert.strictEqual(e[3], 3);
+    const bars = Array.from({ length: 80 }, (_, i) => { const c = 100 + Math.sin(i / 5) * 10; return { t: i * 60, o: c, h: c + 1, l: c - 1, c, v: 1 }; });
+    const k = Core.kd(bars, 9); assert(k.K[79] >= 0 && k.K[79] <= 100); assert(Number.isFinite(Core.macd(bars.map(b => b.c)).sig[79]));
+  });
+  await test('訊號：均線交叉、自訂條件、綜合表決', () => {
+    const closes = [10, 9, 8, 7, 6, 5, 5, 6, 8, 11, 14, 13, 10, 7, 4, 2], bars = closes.map((c, i) => ({ t: i * 60, o: c, h: c + 1, l: c - 1, c, v: 1 }));
+    const sig = bars.map((_, i) => Core.signal(bars, i, { type: 'ma', fast: 2, slow: 4 }, null));
+    assert(sig.includes('buy') && sig.includes('sell') && sig.indexOf('buy') < sig.lastIndexOf('sell'));
+    assert.strictEqual(Core.signal(bars, 8, { type: 'custom', buy: { l: 'close', op: 'xup', r: 'num', rv: 7.5 }, sell: { l: 'close', op: '<', r: 'num', rv: 3 } }, null), 'buy');
+    const wave = Array.from({ length: 200 }, (_, i) => { const c = 100 + Math.sin(i / 12) * 10; return { t: i * 60, o: c, h: c + 0.5, l: c - 0.5, c, v: 1 }; });
+    const cs = wave.map((_, i) => Core.signal(wave, i, { type: 'combo', use: ['ma', 'kd'], need: 2, fast: 5, slow: 20 }, null));
+    assert(cs.includes('buy') && cs.includes('sell'));
+    const two = wave.map((_, i) => Core.signal(wave, i, { type: 'combo', use: ['ma', 'kd', 'rsi'], need: 2, fast: 5, slow: 20 }, null)).filter(Boolean).length;
+    const three = wave.map((_, i) => Core.signal(wave, i, { type: 'combo', use: ['ma', 'kd', 'rsi'], need: 3, fast: 5, slow: 20 }, null)).filter(Boolean).length;
+    assert(two > 0 && three > 0);
+  });
+  await test('帳務：台股手續費與證交稅、現金與庫存檢查', () => {
+    const a = Core.newAccount(1000000), tw = { id: '2330', market: 'tw', name: 'x', mult: 1, short: false };
+    assert(Core.execute(a, tw, 1, 1000, 100, 0, '', F).ok); assert.strictEqual(a.cash, 1000000 - 100000 - 142);
+    const r = Core.execute(a, tw, -1, 5000, 110, 0, '', F); assert(r.ok && r.trade.qty === 1000); assert.strictEqual(r.trade.pnl, 10000 - 156 - 330);
+    assert(!Core.execute(a, tw, -1, 1000, 110, 0, '', F).ok); assert(!Core.execute(a, tw, 1, 100000, 100, 0, '', F).ok);
+  });
+  await test('帳務：期貨多空反手、保證金、各商品手續費', () => {
+    const a = Core.newAccount(1000000), fx = { id: 'TMF', market: 'fut', name: 'x', mult: 10, short: true, margin: 35050 };
+    assert(Core.execute(a, fx, -1, 1, 40000, 0, '', F).ok); assert.strictEqual(a.cash, 1000000 - 15 - 8);
+    assert.strictEqual(Core.equity(a, 'fut', () => 39900, () => fx), a.cash + 1000);
+    assert(Core.execute(a, fx, 1, 2, 39900, 0, '', F).ok); assert.strictEqual(a.pos.TMF.qty, 1); assert.strictEqual(a.realized, 1000);
+    assert(!Core.execute(a, fx, 1, 100, 39900, 0, '', F).ok);
+    const tx = { id: 'TXF', market: 'fut', name: 'x', mult: 200, short: true, margin: 1 }; assert.strictEqual(Core.costs(tx, 1, 40000, 1, F).fee, 50);
+  });
+  await test('風控：點數停損、停利、移動停利', () => {
+    const cfg = futCfg(), mk = () => { const S = { acct: { fut: Core.newAccount(100000) }, sym: { TMF: {} }, q: {}, errors: {}, events: [] }; return { S, T: makeTrader(cfg, S, 900, { TMF: cfg.symbols[0] }) }; };
+    const s = Object.assign({}, DEF, cfg.symbols[0]);
+    let x = mk(); x.T.order('fut', 'TMF', 1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40000, h: 40050, l: 39700 }, x.S.sym.TMF); assert(!x.S.acct.fut.pos.TMF); assert(/停損/.test(x.S.acct.fut.trades[1].reason));
+    x = mk(); x.T.order('fut', 'TMF', 1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40100, h: 40700, l: 40050 }, x.S.sym.TMF); assert(/停利 600/.test(x.S.acct.fut.trades[1].reason));
+    x = mk(); x.T.order('fut', 'TMF', 1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40100, h: 40500, l: 40050 }, x.S.sym.TMF); assert(x.S.acct.fut.pos.TMF);
+    x.T.riskBar('fut', s, { t: 1800, o: 40450, h: 40460, l: 40150 }, x.S.sym.TMF); assert(/移動停利/.test(x.S.acct.fut.trades[1].reason)); assert(x.S.acct.fut.trades[1].pnl > 0);
+    x = mk(); x.T.order('fut', 'TMF', -1, 1, 40000, 0, '測試'); x.T.riskBar('fut', s, { t: 900, o: 40000, h: 40300, l: 39950 }, x.S.sym.TMF); assert(/停損/.test(x.S.acct.fut.trades[1].reason) && x.S.acct.fut.trades[1].pnl < 0);
+  });
+  let base;
+  await test('引擎：期交所 1 分 K 合成 K 棒並產生交易', async () => {
+    const w = world(); base = await loop(w, futCfg(), 700, MON); const a = base.acct.fut;
+    assert(a.trades.length > 5, '應該有交易'); assert.deepStrictEqual(base.errors, {});
+    a.trades.forEach(t => assert(Number.isFinite(t.price) && t.qty > 0 && Number.isFinite(t.fee)));
+    const ser = base.sym.TMF.series; for (let i = 1; i < ser.length; i++) { const g = ser[i].t - ser[i - 1].t; assert(g === 900 || g === 5400 || g === 14400 || g > 86400, 'K 棒間隔異常 ' + g); assert(ser[i].h >= ser[i].l); }
+    assert(Number.isFinite(a.cash) && base.log.length > 0);
+  });
+  await test('引擎：換月時平移舊 K 線、不產生假跳空', async () => {
+    const w = world({ rollAt: Date.UTC(2026, 11, 9, 5, 46, 0) }), S = await loop(w, futCfg(), 700, MON), ser = S.sym.TMF.series;
+    assert(S.sym.TMF.roll && S.sym.TMF.roll.delta === 120, '應記錄 120 點價差'); let mx = 0; for (let i = 1; i < ser.length; i++) if (ser[i].t - ser[i - 1].t === 900) mx = Math.max(mx, Math.abs(ser[i].o - ser[i - 1].c));
+    assert(mx < 60, '換月後出現跳空 ' + mx); assert(S.log.some(x => /換月/.test(x.text)));
+  });
+  await test('規則：只做日盤時不在夜盤交易，日盤收盤前平倉', async () => {
+    const w = world(), S = await loop(w, futCfg({ night: false }), 700, MON), tr = S.acct.fut.trades; assert(tr.length > 0);
+    tr.forEach(t => assert(inDay(t.t), '夜盤出現交易 ' + new Date(t.t + 8 * 3600e3).toISOString()));
+  });
+  await test('規則：單日進場次數上限', async () => {
+    const w = world(), S = await loop(w, futCfg({ dayTrades: 1, type: 'kd', sl: 60, tp: 60, trail: 0 }), 700, MON), per = {};
+    S.acct.fut.trades.forEach(t => { if (t.pnl == null || /訊號$/.test(t.reason) && !/賣出訊號|回補/.test(t.reason)) { const k = new Date(t.t + 17 * 3600e3).toISOString().slice(0, 10); per[k] = (per[k] || 0) + (/買進訊號|放空訊號/.test(t.reason) ? 1 : 0); } });
+    Object.keys(per).forEach(k => assert(per[k] <= 1, k + ' 進場 ' + per[k] + ' 次'));
+  });
+  await test('規則：每盤收盤前平倉後不留倉', async () => {
+    const w = world(), S = await loop(w, futCfg({ flat: true }), 700, MON); assert(S.acct.fut.trades.some(t => /收盤前平倉/.test(t.reason)));
+  });
+  await test('緊急暫停：平倉、停止進場，恢復後繼續', async () => {
+    const w = world(); let seenPos = false, tradesAtPause = null, pausedRuns = 0;
+    const S = await loop(w, futCfg(), 500, MON, (i, st, cfg) => {
+      if (st && !cfg.paused && tradesAtPause == null && Object.keys(st.acct.fut.pos).length && st.q.TMF && st.q.TMF.live && i > 60) { seenPos = true; cfg.paused = true; }
+      else if (cfg.paused) { pausedRuns++; if (pausedRuns === 3) { assert(!Object.keys(st.acct.fut.pos).length, '暫停後仍有部位'); tradesAtPause = st.acct.fut.trades.length; }
+        if (pausedRuns === 60) { assert.strictEqual(st.acct.fut.trades.length, tradesAtPause, '暫停期間不應有新交易'); delete cfg.paused; } }
+    });
+    assert(seenPos && tradesAtPause != null); assert(S.acct.fut.trades.length > tradesAtPause, '恢復後應繼續交易');
+  });
+  await test('回撤保護：超過上限就平倉並暫停', async () => {
+    const c = futCfg(); c.risk = { maxDrawdownPct: 0.5, cooldownHours: 6 }; const w = world(), S = await loop(w, c, 700, MON), a = S.acct.fut;
+    assert(a.halt || a.lastHalt, '應觸發回撤保護'); assert(a.maxDD > 0);
+  });
+  await test('台股：歷史來源被擋時改用證交所報價累積', async () => {
+    const c = baseCfg(); c.symbols = [{ market: 'tw', id: '2330', name: '台積電', on: true, type: 'ma', fast: 3, slow: 6, pct: 20, odd: true, sl: 1.5, tp: 3 }]; delete c.paused;
+    const w = world(), S = await loop(w, c, 400, MON); assert(S.q['2330'] && S.q['2330'].last > 0); assert((S.sym['2330'].series || []).length > 10); assert(!S.errors['2330']);
+  });
+  await test('回測：結果為有限數值、含回撤保護、產生策略排行', async () => {
+    /* 固定種子的隨機漫步：沒有趨勢可抓，策略必然出現回撤 */
+    const rows = []; let seed = 12345, px = 40000; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let t = 1700000000 - 1700000000 % 300, i = 0; i < 4000; i++, t += 300) { const o = px; px = Math.round(px + (rnd() - 0.5) * 120); rows.push([t, o, Math.max(o, px) + 8, Math.min(o, px) - 8, px]); }
+    const c = futCfg(); c.risk = { maxDrawdownPct: 0.5, cooldownHours: 12 };
+    const r = await backtest({ config: c, hist5: { bars: { TMF: rows } }, fetch: async () => { throw new Error('不應連線'); } }), x = r.results[0];
+    assert(!x.error, x.error); assert(x.rank && x.rank.length === 20); x.rank.forEach(k => assert(Number.isFinite(k.ret) && Number.isFinite(k.maxDD) && k.trades >= 0));
+    const bars = rows.map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 })), s = Object.assign({}, DEF, c.symbols[0]);
+    const g = simulate(bars, s, 'fut', c, 300), n = simulate(bars, s, 'fut', c, 300, { noGuard: true }); assert(g.halts >= 1, '應該觸發回撤保護'); assert.strictEqual(n.halts, 0);
+  });
+  console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
+  process.exit(failed ? 1 : 0);
+})();
