@@ -196,7 +196,7 @@ async function runOnce(opt) {
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
   S.events = [];
-  if (S.updated && now - S.updated > 30 * 60000 && syms.some(s => s.on && (s.market === 'crypto' || (s.market === 'fut' && futSession(now) && futSession(S.updated)))))
+  if (S.updated && now - S.updated > 30 * 60000 && now - (S.gapT || 0) > 6 * 3600e3 && (S.gapT = now) && syms.some(s => s.on && (s.market === 'crypto' || (s.market === 'fut' && futSession(now) && futSession(S.updated)))))
     S.events.push('排程中斷了約 ' + Math.round((now - S.updated) / 60000) + ' 分鐘，這段期間的訊號已用 K 棒收盤價補判斷');
   const T = makeTrader(cfg, S, sec, byId);
   const { spec, equity, order, actOn, riskBar, stepBar, posOf } = T;
@@ -320,8 +320,9 @@ if (require.main === module) {
     S.notify = chan; S.notifyKey = key;
     if (lines.length && (chan.discord || chan.telegram)) {
       const text = '【模擬交易台】\n' + lines.join('\n'); const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.status).catch(e => 'error');
-      if (chan.discord) console.log('discord', await post(env.DISCORD_WEBHOOK_URL, { content: text.slice(0, 1900) }));
-      if (chan.telegram) console.log('telegram', await post('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/sendMessage', { chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 3900) }));
+      S.notifyStatus = { t: Date.now() };
+      if (chan.discord) { S.notifyStatus.discord = await post(env.DISCORD_WEBHOOK_URL, { content: text.slice(0, 1900) }); console.log('discord', S.notifyStatus.discord); }
+      if (chan.telegram) { S.notifyStatus.telegram = await post('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/sendMessage', { chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 3900) }); console.log('telegram', S.notifyStatus.telegram); }
     }
     fs.writeFileSync(out, JSON.stringify(S));
     /* 期貨沒有免費歷史 K 線，所以把每天抓到的 K 棒存檔，供回測使用（累積到一定數量才寫檔，避免檔案頻繁變動） */
