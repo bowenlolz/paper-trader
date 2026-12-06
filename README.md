@@ -24,7 +24,8 @@
 |---|---|
 | `market` | `crypto`（Binance 交易對）、`tw`（台股代號）、`fut`（`TXF` 大台、`MXF` 小台、`TMF` 微台） |
 | `on` | `true` 才會自動交易，`false` 只看盤 |
-| `type` | `ma` 均線交叉、`kd`、`rsi`、`macd`、`custom` 自訂條件 |
+| `type` | `ma` 均線交叉、`kd`、`rsi`、`macd`、`combo` 綜合、`custom` 自訂條件 |
+| `use` / `need` | 綜合策略專用：納入的指標（`ma`、`kd`、`rsi`、`macd`）與需要幾個同方向才進場 |
 | `fast` / `slow` | 均線根數 |
 | `rsiN` / `rsiLo` / `rsiHi`、`kdLo` / `kdHi` | 指標參數 |
 | `pct` | 每次投入權益的百分比（加密貨幣、台股） |

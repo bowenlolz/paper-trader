@@ -93,6 +93,8 @@ function mergeBars(lists, cap) {
   return Array.from(map.values()).sort((a, b) => a.t - b.t).slice(-cap);
 }
 
+const INDN = { ma: '均線', kd: 'KD', rsi: 'RSI', macd: 'MACD' };
+function comboLabel(s) { const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd']; return '綜合 ' + use.map(u => INDN[u] || u).join('+') + '（' + Math.max(1, Math.min(use.length, Math.round(+s.need) || use.length)) + ' 票）'; }
 /* 交易日：期貨以 15:00 夜盤開盤為新的一天，其餘用台北日期 */
 function dayKey(m, tSec) { return new Date((tSec + 8 * 3600 + (m === 'fut' ? 9 * 3600 : 0)) * 1000).toISOString().slice(0, 10); }
 /* 這根期貨 K 棒屬於夜盤嗎？是不是該盤最後一根？ */
@@ -135,7 +137,7 @@ function makeTrader(cfg, S, sec, byId) {
     if (m === 'crypto') return Math.floor(budget / p * 1e6) / 1e6;
     const lot = s.odd ? 1 : 1000; return Math.floor(budget / p / lot) * lot;
   };
-  const label = s => ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', custom: '自訂條件' }[s.type] || '');
+  const label = s => (s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', custom: '自訂條件' }[s.type] || ''));
   /* 單日虧損上限、單日進場次數上限：碰到就當天不再進場（已有部位仍照常出場） */
   const canOpen = (m, s, ss, tSec) => {
     const key = dayKey(m, tSec), d = ss.day && ss.day.key === key ? ss.day : { pnl: 0, entries: 0 }; let why = null;
@@ -307,7 +309,7 @@ async function runOnce(opt) {
   S.updated = now; S.runs = (S.runs || 0) + 1;
   return S;
 }
-module.exports = { runOnce, makeTrader, twBars, getJson, TF, DEF, futBars, FUT };
+module.exports = { runOnce, makeTrader, twBars, getJson, TF, DEF, futBars, FUT, comboLabel };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';

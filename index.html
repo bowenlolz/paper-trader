@@ -186,7 +186,7 @@ const mult=(m,id)=>(m==='fut'?(FUTM[id]||1):1);
 const nameOf=(m,id)=>{const q=S&&S.q&&S.q[id]; if(q&&q.name) return q.name; const s=syms(m).find(x=>x.id===id); return m==='crypto'?id.replace(/USDT$/,'')+'/USDT':(id+' '+((s&&s.name)||'')).trim();};
 const px=id=>(S&&S.q&&S.q[id]?S.q[id].last:null);
 const equity=m=>Core.equity(S.acct[m],m,px,id=>({mult:mult(m,id)}));
-const sName=s=>({ma:'均線交叉 '+(s.fast||5)+'/'+(s.slow||20),rsi:'RSI 超買超賣',kd:'KD 交叉',macd:'MACD 交叉',custom:'自訂條件'}[s.type||'ma']);
+const sName=s=>(s.type==='combo'?comboName(s):({ma:'均線交叉 '+(s.fast||5)+'/'+(s.slow||20),rsi:'RSI 超買超賣',kd:'KD 交叉',macd:'MACD 交叉',custom:'自訂條件'}[s.type||'ma']));
 const col=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 function prep(cv){const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight; if(!W||!H) return null; cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H); g.font='11px '+(col('--mono')||'monospace'); g.textBaseline='middle'; return {g,W,H};}
 function msg(c,t){c.g.fillStyle=col('--muted'); c.g.textAlign='center'; c.g.font='13px '+(col('--sans')||'sans-serif'); c.g.fillText(t,c.W/2,c.H/2);}
@@ -234,7 +234,11 @@ function render(){
 }
 let toastT=null; function toast(t){const e=$('#toast'); e.textContent=t; e.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>e.classList.remove('show'),3600);}
 const FUTN={TMF:'微型臺指（微台）',MXF:'小型臺指（小台）',TXF:'臺指期（大台）'};
-const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉']];
+const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉'],['combo','綜合（多個指標一起判斷）']];
+const INDN={ma:'均線',kd:'KD',rsi:'RSI',macd:'MACD'};
+const useOf=s=>(Array.isArray(s.use)&&s.use.length?s.use:['ma','kd']);
+const needOf=s=>Math.max(1,Math.min(useOf(s).length,Math.round(+s.need)||useOf(s).length));
+const comboName=s=>'綜合 '+useOf(s).map(u=>INDN[u]||u).join('+')+'（'+needOf(s)+' 票）';
 const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true};
 const localTok=()=>{try{return localStorage.getItem('pt.token')||'';}catch(e){return '';}};
 /* 帳號登入（沿用標案追蹤的 Firebase 專案）：把 GitHub 權杖存在帳號裡，任何裝置登入後就能儲存設定 */
@@ -283,7 +287,11 @@ function renderCfg(){
     const name=m==='fut'?(FUTN[s.id]||s.id):m==='crypto'?s.id.replace(/USDT$/,'')+'/USDT':(s.id+' '+(s.name||'')).trim();
     let h='<div class="sym'+(s.on?' on':'')+'" data-i="'+i+'"><div class="symtop"><label class="switch"><input type="checkbox" data-f="on" id="c'+i+'-on"'+(s.on?' checked':'')+'> '+esc(name)+'</label><button type="button" class="btn sm" data-rm="'+i+'">移除</button></div>';
     h+=row(i,'type','策略',pick(i,'type',types,t));
-    if(t==='ma') h+=row(i,'fast','短 / 長均線（根）',num(i,'fast',v(s,'fast'))+num(i,'slow',v(s,'slow')));
+    if(t==='combo'){ const use=useOf(s);
+      h+='<div class="field"><span>納入的指標</span><span class="pair">'+Object.keys(INDN).map(k=>'<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-use="'+k+'" id="c'+i+'-use-'+k+'"'+(use.indexOf(k)>=0?' checked':'')+'>'+INDN[k]+'</label>').join('')+'</span></div>';
+      h+=row(i,'need','幾個指標同方向才進場',num(i,'need',needOf(s)));
+      h+='<div class="hint">每個指標各投一票：均線看短均在長均之上或之下、KD 看 K 在 D 之上或之下、RSI 看高於或低於 50、MACD 看快線在慢線之上或之下。同方向票數剛達到門檻的那一根 K 棒進場，反方向達到門檻時出場或反手。</div>'; }
+    if(t==='ma'||(t==='combo'&&useOf(s).indexOf('ma')>=0)) h+=row(i,'fast','短 / 長均線（根）',num(i,'fast',v(s,'fast'))+num(i,'slow',v(s,'slow')));
     if(t==='rsi') h+=row(i,'rsiLo','買進下限 / 賣出上限',num(i,'rsiLo',v(s,'rsiLo'))+num(i,'rsiHi',v(s,'rsiHi')));
     if(t==='kd') h+=row(i,'kdLo','低檔區 / 高檔區',num(i,'kdLo',v(s,'kdLo'))+num(i,'kdHi',v(s,'kdHi')));
     if(m==='fut') h+=row(i,'lots','口數 / 方向',num(i,'lots',v(s,'lots'))+pick(i,'dir',[['long','只做多'],['both','多空都做']],v(s,'dir')));
@@ -331,9 +339,15 @@ function renderBT(){
   box.innerHTML=(rs.map(r=>{ if(r.error) return '<div class="empty"><b>'+esc(r.id)+'</b>　'+esc(r.error)+'</div>';
     const cur=r.rows[0];
     return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:10px 0 4px"><b>'+esc(nameOf(market,r.id))+'</b><span class="muted" style="font-size:12px">'+dFmt.format(r.from*1000)+' 到 '+dFmt.format(r.to*1000)+'，'+r.bars+' 根 K 棒，'+(r.lots?'每次 '+r.lots+' 口':'每次投入 '+r.pct+'%')+'</span>'+spark(cur.curve)+'</div>'+
-     '<div class="tablebox"><table><thead><tr><th>策略</th><th>帳戶報酬</th><th>最大回撤</th><th>平倉次數</th><th>勝率</th><th>獲利因子</th><th>費用與稅</th></tr></thead><tbody>'+
-     r.rows.map(o=>'<tr><td>'+esc(o.label)+(o.current?' <span class="tag on">目前使用</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td><td class="num">'+nf(o.fees,0)+'</td></tr>').join('')+
-     '<tr><td class="muted">'+(r.lots?'同期間指數漲跌':'同期間單純持有（全額）')+'</td>'+pc(r.hold)+'<td colspan="5"></td></tr></tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
+     (function(){ const curLabel=cur.label; const list=r.rank?r.rank.slice(0,8):r.rows.slice(1); const hasRank=!!r.rank;
+       const line=(o,isCur,idx)=>'<tr><td style="white-space:normal">'+esc(o.label)+(isCur?' <span class="tag on">目前使用</span>':'')+(hasRank&&idx===r.rec&&!isCur?' <span class="tag" style="border-color:var(--up);color:var(--up)">推薦</span>':'')+'</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td>'+(hasRank?(o.is==null?'<td></td><td></td>':pc(o.is)+pc(o.oos)):'')+(hasRank?'<td>'+(isCur||idx==null?'':'<button type="button" class="btn sm" data-apply="'+esc(r.id)+'|'+idx+'">套用</button>')+'</td>':'')+'</tr>';
+       const curIn=hasRank?r.rank.findIndex(o=>o.label===curLabel):-1;
+       return '<div class="tablebox"><table><thead><tr><th>策略</th><th>帳戶報酬</th><th>最大回撤</th><th>平倉次數</th><th>勝率</th><th>獲利因子</th>'+(hasRank?'<th>前 2/3</th><th>後 1/3</th><th></th>':'')+'</tr></thead><tbody>'+
+        (curIn>=0&&curIn<8?'':line(Object.assign({is:hasRank&&curIn>=0?r.rank[curIn].is:null,oos:hasRank&&curIn>=0?r.rank[curIn].oos:null},cur),true,null))+
+        list.map((o,k)=>line(o,o.label===curLabel,hasRank?k:null)).join('')+
+        '<tr><td class="muted">'+(r.lots?'同期間指數漲跌':'同期間單純持有（全額）')+'</td>'+pc(r.hold)+'<td colspan="'+(hasRank?7:4)+'"></td></tr>'; })()+
+     '</tbody></table></div>'; }).join('')||'<div class="empty">這個市場沒有回測結果</div>')+
+   '<div class="hint">有開啟自動操盤的標的會列出策略排行：單一指標和各種綜合組合都用同一份資料、同樣的停損停利跑一遍，依「報酬÷最大回撤」排序。資料另外切成前 2/3 和後 1/3 各算一次，兩段都賺錢且交易滿 20 次才會標為推薦；只在其中一段賺錢的組合很可能只是剛好適合那段行情。按「套用」會把該策略帶到上方設定，還要按「儲存設定」才會生效。</div>'+
    '<div class="hint">帳戶報酬是整個帳戶的變化，每次只投入一部分資金，所以數字會比「單純持有」小得多，兩者不能直接比大小。獲利因子是總獲利除以總虧損，大於 1 才是賺錢。60 天的樣本很短，挑過去表現最好的策略不代表之後也好；其他策略用預設參數，回測不含回撤保護。</div>';
 }
 let view='own',tvKey='',tvLoad=null;
@@ -360,7 +374,7 @@ function drawChart(){
   g.textAlign='center'; const step=Math.max(1,Math.floor(n/4)); for(let i=s0+Math.floor(step/2);i<bars.length;i+=step) g.fillText(tFmt.format(bars[i].t*1000),Math.min(Math.max(x(i),18),W-padR-18),H-padB/2);
   const up=col('--up'),dn=col('--dn');
   for(let i=s0;i<bars.length;i++){ const b=bars[i],cc=b.c>=b.o?up:dn,xx=Math.round(x(i))+0.5; g.strokeStyle=cc; g.fillStyle=cc; g.beginPath(); g.moveTo(xx,y(b.h)); g.lineTo(xx,y(b.l)); g.stroke(); const y1=y(Math.max(b.o,b.c)),y2=y(Math.min(b.o,b.c)); g.fillRect(xx-2.5,y1,5,Math.max(1,y2-y1)); }
-  const s=syms(m).find(z=>z.id===id)||{}; const f=(s.type||'ma')==='ma'?(+s.fast||5):5,sl=(s.type||'ma')==='ma'?(+s.slow||20):20; const closes=bars.map(b=>b.c); const lines=[[f,col('--accent')],[sl,col('--warn')]];
+  const s=syms(m).find(z=>z.id===id)||{}; const useMa=(s.type||'ma')==='ma'||s.type==='combo'; const f=useMa?(+s.fast||5):5,sl=useMa?(+s.slow||20):20; const closes=bars.map(b=>b.c); const lines=[[f,col('--accent')],[sl,col('--warn')]];
   lines.forEach(L=>{const a=Core.sma(closes,L[0]); g.strokeStyle=L[1]; g.lineWidth=1.4; g.beginPath(); let on=false; for(let i=s0;i<bars.length;i++){ if(a[i]==null) continue; if(on) g.lineTo(x(i),y(a[i])); else {g.moveTo(x(i),y(a[i])); on=true;} } g.stroke();});
   $('#legend').innerHTML='<span><i style="background:'+lines[0][1]+'"></i>MA'+f+'</span><span><i style="background:'+lines[1][1]+'"></i>MA'+sl+'</span><span class="up">▲ 買進</span><span class="dn">▼ 賣出</span><span>'+(S.tf||'5m').replace('m',' 分 K').replace('1h','60 分 K')+'，台北時間</span>';
   const sec=TF[S.tf]||300,idx=new Map(); for(let i=s0;i<bars.length;i++) idx.set(bars[i].t,i);
@@ -387,11 +401,15 @@ document.addEventListener('click',e=>{const t=e.target.closest('button'); if(!t)
     if(ACC.user){ accSaveTok(v).then(ok=>{ renderCfg(); toast(ok?'權杖已存到帳號，所有裝置登入後都能儲存設定':(local?'已記在這台裝置，但存到帳號失敗':'無法儲存權杖')); }); return; }
     if(!local) return toast('這個瀏覽器無法儲存權杖'); renderCfg(); return toast('已記住權杖，可以按「儲存設定」了'); }
   if(t.id==='accout'){ if(ACC.fb) ACC.fb.Au.signOut(ACC.fb.auth).then(()=>toast('已登出')); return; }
+  if(t.dataset.apply){ const pr=t.dataset.apply.split('|'), res=BT&&BT.results.find(x=>x.id===pr[0]&&x.market===market), o=res&&res.rank&&res.rank[+pr[1]], s=E.symbols.find(x=>x.id===pr[0]&&x.market===market); if(!o||!s) return;
+    s.type=o.type; if(o.type==='combo'){ s.use=o.use.slice(); s.need=o.need; } markDirty(); renderCfg(); const el=document.querySelector('#cfg'); if(el&&el.scrollIntoView) el.scrollIntoView({block:'start'}); return toast('已帶入「'+o.label+'」，按「儲存設定」後生效'); }
   if(t.dataset.rm){ const s=E.symbols[+t.dataset.rm]; if(!s) return; if(S&&S.acct[s.market]&&S.acct[s.market].pos[s.id]) return toast('這個標的還有庫存，請先取消勾選等它出場，或留著不要移除'); E.symbols.splice(+t.dataset.rm,1); markDirty(); return renderCfg(); } if(t.dataset.m){market=t.dataset.m; try{location.hash=market;}catch(x){} if(S) render(); else document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.m===market?'true':'false')); renderBT(); renderCfg();}  else if(t.dataset.view){view=t.dataset.view; if(S) render(); else showView();}});
 document.addEventListener('change',e=>{ const t=e.target; if(!E) return;
   if(t.dataset.r){ E.risk[t.dataset.r]=parseFloat(t.value)||0; return markDirty(); }
+  if(t.dataset.use){ const card=t.closest('.sym'), s=card&&E.symbols[+card.dataset.i]; if(!s) return; let use=useOf(s).filter(k=>k!==t.dataset.use); if(t.checked) use.push(t.dataset.use); use=Object.keys(INDN).filter(k=>use.indexOf(k)>=0);
+    if(!use.length){ toast('至少要選一個指標'); return renderCfg(); } s.use=use; s.need=Math.min(needOf(s),use.length); markDirty(); return renderCfg(); }
   if(!t.dataset.f) return; const card=t.closest('.sym'); if(!card) return; const s=E.symbols[+card.dataset.i]; if(!s) return; const k=t.dataset.f;
-  let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value; if(k==='odd'||k==='flat'||k==='night') val=val==='true'; if(['fast','slow','lots'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
+  let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value; if(k==='odd'||k==='flat'||k==='night') val=val==='true'; if(['fast','slow','lots','need'].indexOf(k)>=0) val=Math.max(1,Math.round(val)); if(k==='type'&&val==='combo'&&!Array.isArray(s.use)){ s.use=['ma','kd']; s.need=2; }
   if(k==='unit'&&s.unit!==val){ s.sl=0; s.tp=0; s.trail=0; toast('單位已切換，請重新填停損停利'); } s[k]=val; markDirty(); if(k==='type'||k==='on'||k==='unit') renderCfg(); });
 document.addEventListener('submit',e=>{
   if(e.target.id==='accform'){ e.preventDefault(); if(!ACC.fb) return toast('登入元件還在載入，請稍等'); const mail=$('#accmail').value.trim(), pw=$('#accpw').value; if(!mail||!pw) return;

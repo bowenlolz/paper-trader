@@ -102,6 +102,28 @@ const Core = (function () {
         const a = g('dif'), b = g('macd');
         return xup(a, b) ? 'buy' : xdn(a, b) ? 'sell' : null;
       }
+      case 'combo': {
+        /* 綜合策略：每個指標各投一票（偏多或偏空），同方向的票數剛達到門檻的那一根才進場 */
+        const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd'];
+        const need = Math.max(1, Math.min(use.length, Math.round(+s.need) || use.length));
+        /* 回傳 [偏多票數, 偏空票數]；資料不足時回傳 null */
+        const votes = j => {
+          let up = 0, dn = 0;
+          for (const u of use) {
+            let a, b;
+            if (u === 'ma') { a = g('ma' + s.fast)[j]; b = g('ma' + s.slow)[j]; }
+            else if (u === 'kd') { a = g('k')[j]; b = g('d')[j]; }
+            else if (u === 'rsi') { a = g('rsi')[j]; b = 50; }
+            else if (u === 'macd') { a = g('dif')[j]; b = g('macd')[j]; }
+            else continue;
+            if (a == null || b == null) return null;
+            if (a > b) up++; else if (a < b) dn++;
+          }
+          return [up, dn];
+        };
+        const v1 = votes(i), v0 = votes(i - 1); if (!v1 || !v0) return null;
+        return v1[0] >= need && v0[0] < need ? 'buy' : v1[1] >= need && v0[1] < need ? 'sell' : null;
+      }
       case 'custom': {
         const b = cond(s.buy), se = cond(s.sell);
         return b && !se ? 'buy' : se && !b ? 'sell' : null;
