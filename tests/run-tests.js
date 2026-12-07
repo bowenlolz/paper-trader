@@ -24,7 +24,8 @@ function world(opt) {
     return { RtData: { SymbolID: code() + '-' + (k === 'F' ? 'F' : 'M'), Quote: { CDate: ymd(tp(st).d) }, Ticks: ticks } }; };
   w.price = price;
   w.fetch = async (url, o) => { let body; const b = o && o.body ? JSON.parse(o.body) : {};
-    if (url.includes('getQuoteList')) body = { RtData: { QuoteList: b.CID !== 'TMF' ? [] : [{ SymbolID: code() + '-' + (b.MarketType === '0' ? 'F' : 'M'), DispCName: '微臺指期', CLastPrice: price(w.now / 1000) + '.00', CTotalVolume: '1', CRefPrice: '40600.00' }] } };
+    const xs = tp(w.now), open = (xs.wd >= 1 && xs.wd <= 5 && xs.hm >= 525 && xs.hm <= 825) || (xs.wd >= 1 && xs.wd <= 5 && xs.hm >= 900) || (xs.wd >= 2 && xs.wd <= 6 && xs.hm < 300);
+    if (url.includes('getQuoteList')) body = { RtData: { QuoteList: b.CID !== 'TMF' || (opt.emptyWhenClosed && !open) ? [] : [{ SymbolID: code() + '-' + (b.MarketType === '0' ? 'F' : 'M'), DispCName: '微臺指期', CLastPrice: price(w.now / 1000) + '.00', CTotalVolume: '1', CRefPrice: '40600.00' }] } };
     else if (url.includes('getChartData1M')) body = chart(/-F$/.test(b.SymbolID) ? 'F' : 'M');
     else if (url.includes('mis.twse')) { const id = url.match(/tse_(\w+)\.tw/)[1], x = tp(w.now), open = x.wd >= 1 && x.wd <= 5 && x.hm >= 540 && x.hm <= 810; body = { msgArray: [{ c: id, n: '測試', z: open ? (1000 * (1 + Math.sin(w.now / 6e6) * 0.03)).toFixed(2) : '-', y: '1000', tlong: String(open ? w.now - 5000 : w.now - 3600e3 * 20) }] }; }
     else if (url.includes('klines')) { const cur = Math.floor(w.now / 1000 / 900) * 900; body = []; for (let t = cur - 299 * 900; t <= cur; t += 900) { const o = 60000 * (1 + Math.sin(t / 54000) * 0.03), c = 60000 * (1 + Math.sin((t + 900) / 54000) * 0.03); body.push([t * 1000, '' + o, '' + Math.max(o, c) * 1.0005, '' + Math.min(o, c) * 0.9995, '' + c, '5']); } }
@@ -105,6 +106,12 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     a.trades.forEach(t => assert(Number.isFinite(t.price) && t.qty > 0 && Number.isFinite(t.fee)));
     const ser = base.sym.TMF.series; for (let i = 1; i < ser.length; i++) { const g = ser[i].t - ser[i - 1].t; assert(g === 900 || g === 5400 || g === 14400 || g > 86400, 'K 棒間隔異常 ' + g); assert(ser[i].h >= ser[i].l); }
     assert(Number.isFinite(a.cash) && base.log.length > 0);
+  });
+  await test('引擎：休市時段期交所不回報價時，不算錯誤也不發通知', async () => {
+    const w = world({ emptyWhenClosed: true }); let errRuns = 0;
+    const S = await loop(w, futCfg(), 700, MON, (i, st) => { if (st && st.errors && st.errors.TMF) errRuns++; });
+    assert.strictEqual(errRuns, 0, '休市時段出現 ' + errRuns + ' 次行情錯誤'); assert(!S.log.some(x => /行情連續/.test(x.text)), '不應發出行情失敗通知');
+    assert(S.acct.fut.trades.length > 5 && S.q.TMF && S.q.TMF.last > 0);
   });
   await test('引擎：換月時平移舊 K 線、不產生假跳空', async () => {
     const w = world({ rollAt: Date.UTC(2026, 11, 9, 5, 46, 0) }), S = await loop(w, futCfg(), 700, MON), ser = S.sym.TMF.series;

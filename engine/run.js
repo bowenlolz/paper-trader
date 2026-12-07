@@ -232,10 +232,16 @@ async function runOnce(opt) {
       let bars, ref = null, fq = null, sess = null;
       if (m === 'fut') {
         sess = futSession(now);
-        const day = await futQuote(f, id, '0'); let night = null; try { night = await futQuote(f, id, '1'); } catch (e) {}
+        /* 休市時段（例如清晨 05:00 到 08:45、週末）期交所不回傳報價，這是正常情況：沿用上一次的報價，不算錯誤也不發通知。
+           只有在該盤交易時間內拿不到報價才視為行情異常 */
+        let day = null, night = null, qErr = null;
+        try { day = await futQuote(f, id, '0'); } catch (e) { qErr = e; }
+        try { night = await futQuote(f, id, '1'); } catch (e) { if (!qErr) qErr = e; }
+        if ((sess === '0' && !day) || (sess === '1' && !night)) throw qErr || new Error('期交所沒有回傳 ' + id + ' 報價');
+        if (!day && !night) { if (S.q[id]) S.q[id].live = false; S.bars[id] = (ss.series || []).slice(-150); continue; }
         const tp = new Date(now + 8 * 3600e3), hm = tp.getUTCHours() * 60 + tp.getUTCMinutes(), wd = tp.getUTCDay();
         const gap = wd >= 1 && wd <= 5 && hm > 825 && hm < 900;
-        fq = sess === '0' || gap || !night ? day : night; ref = fq.ref;
+        fq = (sess === '0' || gap || !night) && day ? day : night; ref = fq.ref;
         const code = fq.sid.replace(/-[FM]$/, ''), fresh = [];
         for (const qv of [day, night]) {
           if (!qv || qv.sid.replace(/-[FM]$/, '') !== code) continue;
