@@ -49,7 +49,8 @@
         "kd",
         "rsi"
       ],
-      "need": 2
+      "need": 2,
+      "noEntry": "24:00-6:00"
     },
     {
       "market": "fut",
