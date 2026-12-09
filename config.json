@@ -46,7 +46,9 @@
       "night": true,
       "use": [
         "ma",
-        "kd"
+        "kd",
+        "rsi",
+        "macd"
       ],
       "need": 2
     },
