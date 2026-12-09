@@ -46,11 +46,9 @@
       "night": true,
       "use": [
         "ma",
-        "kd",
-        "rsi",
-        "macd"
+        "kd"
       ],
-      "need": 3
+      "need": 2
     },
     {
       "market": "fut",
