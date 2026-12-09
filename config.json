@@ -50,7 +50,7 @@
         "rsi",
         "macd"
       ],
-      "need": 2
+      "need": 3
     },
     {
       "market": "fut",
