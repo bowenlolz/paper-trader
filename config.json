@@ -134,14 +134,19 @@
       "market": "tw",
       "id": "0050",
       "name": "元大台灣50",
-      "on": false,
-      "type": "kd",
+      "on": true,
+      "type": "combo",
       "kdLo": 20,
       "kdHi": 80,
       "pct": 20,
       "odd": true,
       "sl": 1.5,
-      "tp": 3
+      "tp": 3,
+      "use": [
+        "ma",
+        "kd"
+      ],
+      "need": 2
     }
   ],
   "risk": {
