@@ -46,8 +46,7 @@
       "night": true,
       "use": [
         "ma",
-        "kd",
-        "rsi"
+        "kd"
       ],
       "need": 2,
       "noEntry": "24:00-6:00"
