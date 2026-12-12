@@ -28,3 +28,4 @@ for (const d of ['2026_12_04', '2026_12_03', '2026_10_26']) {
   out.days.push(r);
 }
 fs.writeFileSync(process.argv[2] || 'probe.json', JSON.stringify(out, null, 1)); console.log(JSON.stringify(out).slice(0, 1500));
+// 診斷觸發 2026-12-12T18:15:50Z
