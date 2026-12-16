@@ -1076,14 +1076,14 @@ function renderDaily(){
     '<div style="margin:12px 0 4px;font-size:13px"><b>策略排行</b> <span class="muted">依「報酬÷最大回撤」排序，兩段都賺錢的排前面</span></div>'+
     '<div class="tablebox sticky-col"><table><thead><tr><th>策略</th><th>方向</th><th>停損</th><th>帳戶報酬</th><th>最大回撤</th><th>前 2/3</th><th>後 1/3</th><th>平倉次數</th><th>勝率</th><th>放空損益</th><th>賺錢年數</th></tr></thead><tbody>'+
     '<tr><td class="muted">買進抱著不動（對照）</td><td>只做多</td><td>不設</td>'+pc(B.ret)+pc(B.maxDD,true)+pc(B.is)+pc(B.oos)+'<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">'+ys.filter(y=>B.years[y]>0).length+' / '+ys.length+'</td></tr>'+
-    top.map(r=>line(r,r.beat?' <span class="tag rec">贏過對照</span>':r.ok?' <span class="tag ok">兩段獲利</span>':'')).join('')+
+    top.map(r=>line(r,r.beat?' <span class="tag rec">風險調整較佳</span>':r.ok?' <span class="tag ok">兩段獲利</span>':'')).join('')+
     curs.map(r=>line(r,' <span class="tag on">目前使用的訊號</span> <span class="muted">第 '+r.rank+' 名</span>')).join('')+
     '</tbody></table></div>'+
     '<div style="margin:12px 0 4px;font-size:13px"><b>逐年損益</b> <span class="muted">新台幣，1 口'+esc(DY.name)+'，含未平倉部位的年底市值</span></div>'+
     '<div class="tablebox sticky-col"><table><thead><tr><th>做法</th>'+ys.map(y=>'<th>'+y+'</th>').join('')+'</tr></thead><tbody>'+
     yrows.map(o=>'<tr><td style="white-space:normal">'+esc(o.label)+'</td>'+ys.map(y=>'<td class="num '+cls(o.years[y]||0)+'">'+(o.years[y]==null?'—':money(o.years[y]))+'</td>').join('')+'</tr>').join('')+
     '</tbody></table></div>'+
-    '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。臺指期一口固定 1 口計算，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
+    '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。全程固定 1 口，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
 }
 function renderBT(){
   const box=$('#bt'); renderDaily(); if(!box||market==='overview') return;
