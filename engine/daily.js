@@ -59,7 +59,8 @@ async function fetchAll(opt) {
   const f = opt.fetch || fetch, now = new Date((opt.now || Date.now()) + 8 * 3600e3), gap = opt.gap == null ? 1 : opt.gap;
   const H = opt.hist && opt.hist.fut ? opt.hist : { fut: {}, idx: {} };
   const months = [], y1 = now.getUTCFullYear(), m1 = now.getUTCMonth() + 1;
-  for (let k = YEARS * 12; k >= 0; k--) { const d = new Date(Date.UTC(y1, m1 - 1 - k, 1)); months.push([d.getUTCFullYear(), d.getUTCMonth() + 1]); }
+  /* 多抓 5 個月當指標暖機，回測才有完整十年 */
+  for (let k = YEARS * 12 + 5; k >= 0; k--) { const d = new Date(Date.UTC(y1, m1 - 1 - k, 1)); months.push([d.getUTCFullYear(), d.getUTCMonth() + 1]); }
   /* 已經有的月份不重抓；最後一筆資料所在的月份與之後的月份才更新 */
   const lastOf = o => Object.keys(o).sort().pop() || '', lf = lastOf(H.fut).slice(0, 6), li = lastOf(H.idx).slice(0, 6);
   const have = (o, y, m) => Object.keys(o).some(d => d.slice(0, 6) === y + pad(m));
@@ -79,7 +80,7 @@ async function fetchAll(opt) {
     }
     if (opt.onMonth) opt.onMonth(H);
   }
-  /* 超過十年的舊資料不保留 */
+  /* 更早的舊資料不保留 */
   const cut = months[0][0] + pad(months[0][1]) + '01';
   for (const o of [H.fut, H.idx]) for (const d of Object.keys(o)) if (d < cut) delete o[d];
   H.src = { fut: '期交所 期貨每日交易行情（臺指期 TX，一般交易時段）', idx: '證交所 發行量加權股價指數歷史資料' };

@@ -257,7 +257,7 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     /* 測試用的 CSV 以 UTF-8 編碼，換掉解碼器 */
     const TD = global.TextDecoder; global.TextDecoder = function () { return new TD('utf-8'); };
     let H;
-    try { H = await D.fetchAll({ fetch: f, now, gap: 0 }); const n1 = calls.length; assert.strictEqual(n1, 242, '十年共 121 個月，兩個來源各抓一次');
+    try { H = await D.fetchAll({ fetch: f, now, gap: 0 }); const n1 = calls.length; assert.strictEqual(n1, 252, '十年加暖機共 126 個月，兩個來源各抓一次');
       assert(Object.keys(H.fut).length > 2000 && !H.errors.length);
       await D.fetchAll({ fetch: f, now: now + 86400e3, hist: H, gap: 0 }); assert.strictEqual(calls.length - n1, 2, '再跑一次只更新當月');
     } finally { global.TextDecoder = TD; }
