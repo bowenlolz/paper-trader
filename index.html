@@ -333,6 +333,7 @@ dialog.modal h2{margin:0 0 10px;font-size:16px;display:flex;justify-content:spac
     <section class="panel"><h2>成交紀錄 <a id="csvlink" class="btn sm" target="_blank" rel="noopener" style="display:none">完整紀錄 CSV</a></h2><div class="tablebox sticky-col" id="trades"></div></section>
     <section class="panel"><h2>績效報表 <span class="muted" style="font-weight:400" id="rpmeta"></span></h2><div id="report"></div></section>
     <section class="panel"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
+    <section class="panel" id="dailysec" style="display:none"><h2>日線十年回測 <span class="muted" style="font-weight:400" id="dymeta"></span></h2><div id="daily"></div></section>
   </div>
 
   <p class="foot">成交以 K 棒收盤價加滑價模擬，停損停利用 K 棒高低點判斷；GitHub 的排程常會延遲數分鐘，實際市場還有排隊、漲跌停與流動性問題。結果僅供練習與驗證策略，不構成投資建議。</p>
@@ -543,6 +544,7 @@ async function load(manual){
   }
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','backtest.json')); if(j&&j.results){BT=j; break;} }catch(e){} }
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','archive/trades.json')); if(Array.isArray(j)){AR=j; break;} }catch(e){} }
+  for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','daily.json')); if(j&&j.rank){DY=j; break;} }catch(e){} }
   if(rbtn&&manual){ rbtn.disabled=false; rbtn.textContent='↻ 更新'; toast('已更新最新行情與狀態'); }
   refLeft=refSec;
   renderAccModal();
@@ -1048,8 +1050,43 @@ async function setPaused(v){
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
   return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
 
+let DY=null;
+/* 日線十年回測：期交所官方日線、132 種指標組合，與「買進抱著不動」對照 */
+function renderDaily(){
+  const sec=$('#dailysec'), box=$('#daily'); if(!sec||!box) return;
+  if(market!=='fut'){ sec.style.display='none'; return; }
+  sec.style.display='';
+  if(!DY){ box.innerHTML='<div class="empty">還沒有日線回測結果。到 GitHub 的 Actions 頁面執行一次「日線回補與十年回測」；之後每個交易日傍晚會自動更新。</div>'; $('#dymeta').textContent=''; return; }
+  const dd=d=>d.slice(0,4)+'/'+d.slice(4,6)+'/'+d.slice(6,8), money=v=>(v>0?'+':'')+nf(v,0);
+  const pc=(v,inv)=>'<td class="num '+(v==null?'':cls(inv?-v:v))+'">'+(v==null?'—':(v>0&&!inv?'+':'')+(inv&&v>0?'-':'')+nf(v,1)+'%')+'</td>';
+  const stopN={}; (DY.stops||[]).forEach(x=>{stopN[x.key]=x.label;}); const stopS={none:'不設',atr2:'2 倍波動',atr3:'3 倍波動'};
+  const B=DY.bench, A=DY.all, n=A.n;
+  $('#dymeta').textContent=dd(DY.from)+' 到 '+dd(DY.to)+'・'+nf(DY.days,0)+' 個交易日・'+dtFmt.format(DY.updated)+' 計算';
+  const top=DY.rank.filter(r=>!r.cur).slice(0,10), curs=DY.rank.filter(r=>r.cur);
+  const line=(r,tag)=>'<tr><td style="white-space:normal">'+esc(r.label)+(tag||'')+(r.bust?' <span class="tag warn">保證金用完</span>':'')+'</td><td>'+(r.dir==='both'?'多空都做':'只做多')+'</td><td>'+(stopS[r.stop]||r.stop)+'</td>'+pc(r.ret)+pc(r.maxDD,true)+pc(r.is)+pc(r.oos)+'<td class="num">'+r.trades+'</td><td class="num">'+(r.win==null?'—':r.win+'%')+'</td><td class="num '+cls(r.dir==='both'?r.short:0)+'">'+(r.dir==='both'?money(r.short):'—')+'</td><td class="num">'+r.posY+' / '+r.nY+'</td></tr>';
+  const ys=Object.keys(B.years).sort(), yrows=[{label:'買進抱著不動',years:B.years}].concat(top.slice(0,3).map(r=>({label:r.label+'（'+(r.dir==='both'?'多空':'做多')+'、停損'+(stopS[r.stop]||'')+'）',years:r.years})),curs.slice(0,1).map(r=>({label:'目前使用的訊號：'+r.label+'（'+(r.dir==='both'?'多空':'做多')+'、停損'+(stopS[r.stop]||'')+'）',years:r.years})));
+  box.innerHTML='<div class="hint" style="margin:4px 0 10px">用'+esc((DY.src&&DY.src.fut)||'期交所官方日線')+'，以 1 口'+esc(DY.name)+'、本金 NT$ '+nf(DY.init,0)+' 計算。每天收盤判斷訊號，隔天開盤價成交；含手續費每口 '+DY.cost.fee+' 元、期交稅、滑價 '+DY.cost.slip+' 點與每月換月成本。同期間期貨近月從 '+nf(DY.first,0)+' 到 '+nf(DY.last,0)+' 點。</div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:8px 0"><b>'+n+' 種組合的整體結果</b>'+spark(B.curve)+'<span class="muted" style="font-size:12px">曲線為買進抱著不動</span></div>'+
+    '<div class="tablebox"><table><thead><tr><th>項目</th><th>數量</th><th class="l">說明</th></tr></thead><tbody>'+
+    '<tr><td>全期間賺錢</td><td class="num">'+A.pos+' / '+n+'</td><td style="white-space:normal" class="muted">這十年指數大漲，偏多的做法大多賺錢</td></tr>'+
+    '<tr><td>前段、後段都賺錢</td><td class="num">'+A.ok+' / '+n+'</td><td style="white-space:normal" class="muted">以 '+dd(DY.split)+' 為界分成前 2/3 與後 1/3，且交易滿 30 次</td></tr>'+
+    '<tr><td>風險調整後贏過抱著不動</td><td class="num">'+A.beat+' / '+n+'</td><td style="white-space:normal" class="muted">兩段都賺錢，而且「報酬÷最大回撤」高於買進抱著不動（'+nf(B.score,2)+'）</td></tr>'+
+    '<tr><td>放空那一邊有賺錢</td><td class="num">'+DY.both.shortPos+' / '+DY.both.n+'</td><td style="white-space:normal" class="muted">多空都做的組合裡，放空部分累計為正的數量</td></tr>'+
+    '</tbody></table></div>'+
+    '<div style="margin:12px 0 4px;font-size:13px"><b>策略排行</b> <span class="muted">依「報酬÷最大回撤」排序，兩段都賺錢的排前面</span></div>'+
+    '<div class="tablebox sticky-col"><table><thead><tr><th>策略</th><th>方向</th><th>停損</th><th>帳戶報酬</th><th>最大回撤</th><th>前 2/3</th><th>後 1/3</th><th>平倉次數</th><th>勝率</th><th>放空損益</th><th>賺錢年數</th></tr></thead><tbody>'+
+    '<tr><td class="muted">買進抱著不動（對照）</td><td>只做多</td><td>不設</td>'+pc(B.ret)+pc(B.maxDD,true)+pc(B.is)+pc(B.oos)+'<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">'+ys.filter(y=>B.years[y]>0).length+' / '+ys.length+'</td></tr>'+
+    top.map(r=>line(r,r.beat?' <span class="tag rec">贏過對照</span>':r.ok?' <span class="tag ok">兩段獲利</span>':'')).join('')+
+    curs.map(r=>line(r,' <span class="tag on">目前使用的訊號</span> <span class="muted">第 '+r.rank+' 名</span>')).join('')+
+    '</tbody></table></div>'+
+    '<div style="margin:12px 0 4px;font-size:13px"><b>逐年損益</b> <span class="muted">新台幣，1 口'+esc(DY.name)+'，含未平倉部位的年底市值</span></div>'+
+    '<div class="tablebox sticky-col"><table><thead><tr><th>做法</th>'+ys.map(y=>'<th>'+y+'</th>').join('')+'</tr></thead><tbody>'+
+    yrows.map(o=>'<tr><td style="white-space:normal">'+esc(o.label)+'</td>'+ys.map(y=>'<td class="num '+cls(o.years[y]||0)+'">'+(o.years[y]==null?'—':money(o.years[y]))+'</td>').join('')+'</tr>').join('')+
+    '</tbody></table></div>'+
+    '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。臺指期一口固定 1 口計算，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
+}
 function renderBT(){
-  const box=$('#bt'); if(!box||market==='overview') return;
+  const box=$('#bt'); renderDaily(); if(!box||market==='overview') return;
   const pc=(v,inv)=>'<td class="num '+(v==null?'':cls(inv?-v:v))+'">'+(v==null?'—':(v>0&&!inv?'+':'')+(inv&&v>0?'-':'')+nf(v,2)+'%')+'</td>';
   if(!BT){ box.innerHTML='<div class="empty">還沒有回測結果。到 GitHub 的 Actions 頁面執行一次「策略回測」；之後每次修改 config.json 會自動重跑。</div>'; $('#btmeta').textContent=''; return; }
   $('#btmeta').textContent='過去 '+BT.days+' 天・'+BT.tf.replace('m',' 分 K').replace('1h','60 分 K')+'・'+dtFmt.format(BT.updated)+' 計算';

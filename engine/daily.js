@@ -12,12 +12,14 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const num = x => { const f = parseFloat(String(x).replace(/,/g, '')); return isFinite(f) ? f : null; };
 const pad = n => String(n).padStart(2, '0');
+/* 每個連線最多等 25 秒，避免卡住整個工作 */
+async function get(f, url, o) { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 25000); try { return await f(url, Object.assign({ signal: ac.signal }, o || {})); } finally { clearTimeout(t); } }
 const tOf = d => Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)) / 1000 - 8 * 3600;
 
 /* ---------- 下載 ---------- */
 async function futMonth(f, y, m, lastDay) {
   const body = 'down_type=1&commodity_id=TX&commodity_id2=&queryStartDate=' + encodeURIComponent(y + '/' + pad(m) + '/01') + '&queryEndDate=' + encodeURIComponent(y + '/' + pad(m) + '/' + pad(lastDay));
-  const r = await f('https://www.taifex.com.tw/cht/3/futDataDown', { method: 'POST', headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://www.taifex.com.tw/cht/3/futDailyMarketReport' }, body });
+  const r = await get(f, 'https://www.taifex.com.tw/cht/3/futDataDown', { method: 'POST', headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://www.taifex.com.tw/cht/3/futDailyMarketReport' }, body });
   if (!r.ok) throw new Error('期交所 HTTP ' + r.status);
   const txt = new TextDecoder('big5').decode(await r.arrayBuffer());
   return parseFut(txt);
@@ -38,7 +40,7 @@ function parseFut(txt) {
   return out;
 }
 async function idxMonth(f, y, m) {
-  const r = await f('https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=' + y + pad(m) + '01&response=json', { headers: { 'User-Agent': UA } });
+  const r = await get(f, 'https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=' + y + pad(m) + '01&response=json', { headers: { 'User-Agent': UA } });
   if (!r.ok) throw new Error('證交所 HTTP ' + r.status);
   return parseIdx(await r.json());
 }
@@ -61,17 +63,21 @@ async function fetchAll(opt) {
   /* 已經有的月份不重抓；最後一筆資料所在的月份與之後的月份才更新 */
   const lastOf = o => Object.keys(o).sort().pop() || '', lf = lastOf(H.fut).slice(0, 6), li = lastOf(H.idx).slice(0, 6);
   const have = (o, y, m) => Object.keys(o).some(d => d.slice(0, 6) === y + pad(m));
-  let nf = 0, ni = 0; const errs = [];
+  let nf = 0, ni = 0, idxFail = 0; const errs = [], t0 = Date.now(), budget = opt.budgetMs || 14 * 60000; H.partial = false;
   for (const [y, m] of months) {
+    /* 時間用完就先存檔，下次執行會從缺的月份接著補 */
+    if (Date.now() - t0 > budget) { H.partial = true; break; }
     const key = y + pad(m), isNow = y === y1 && m === m1, lastDay = isNow ? now.getUTCDate() : new Date(Date.UTC(y, m, 0)).getUTCDate();
     if (!(key < lf && have(H.fut, y, m))) {
-      try { Object.assign(H.fut, await retry(() => futMonth(f, y, m, lastDay), 3, 3000 * gap)); nf++; } catch (e) { errs.push('期交所 ' + key + '：' + e.message); }
+      try { Object.assign(H.fut, await retry(() => futMonth(f, y, m, lastDay), 2, 3000 * gap)); nf++; } catch (e) { errs.push('期交所 ' + key + '：' + e.message); }
       await sleep(1200 * gap);
     }
-    if (!(key < li && have(H.idx, y, m))) {
-      try { Object.assign(H.idx, await retry(() => idxMonth(f, y, m), 3, 8000 * gap)); ni++; } catch (e) { errs.push('證交所 ' + key + '：' + e.message); }
+    /* 加權指數只當對照用；證交所連續失敗就先跳過，不拖累期貨資料 */
+    if (idxFail < 3 && !(key < li && have(H.idx, y, m))) {
+      try { Object.assign(H.idx, await retry(() => idxMonth(f, y, m), 2, 6000 * gap)); ni++; idxFail = 0; } catch (e) { idxFail++; errs.push('證交所 ' + key + '：' + e.message); }
       await sleep(3500 * gap);
     }
+    if (opt.onMonth) opt.onMonth(H);
   }
   /* 超過十年的舊資料不保留 */
   const cut = months[0][0] + pad(months[0][1]) + '01';
