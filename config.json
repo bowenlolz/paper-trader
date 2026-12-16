@@ -13,7 +13,7 @@
     "twTax": 0.003,
     "etfTax": 0.001,
     "futFee": 50,
-    "futTaxRate": 0.00002,
+    "futTaxRate": 2e-05,
     "futFeeBy": {
       "TXF": 50,
       "MXF": 25,
@@ -42,7 +42,7 @@
       "trail": 300,
       "dayLoss": 5000,
       "dayTrades": 3,
-      "flat": false,
+      "flat": true,
       "night": true,
       "use": [
         "ma",
