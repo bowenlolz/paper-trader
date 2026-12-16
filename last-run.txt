@@ -1,0 +1,19 @@
+2026-12-16T14:07:04Z
+event=push run=3196 node=v24.22.3
+--- engine.log
+完成第 1877 次執行
+--- data-out
+total 1140
+drwxr-xr-x 4 runner runner   4096 Dec 16 14:06 .
+drwxr-xr-x 9 runner runner   4096 Dec 16 14:07 ..
+drwxr-xr-x 7 runner runner   4096 Dec 16 14:06 .git
+drwxr-xr-x 2 runner runner   4096 Dec 16 14:06 archive
+-rw-r--r-- 1 runner runner  18067 Dec 16 14:06 backtest.json
+-rw-r--r-- 1 runner runner  71923 Dec 16 14:06 hist.json
+-rw-r--r-- 1 runner runner 734038 Dec 16 14:06 hist5.json
+-rw-r--r-- 1 runner runner   4839 Dec 16 14:06 probe.json
+-rw-r--r-- 1 runner runner 310219 Dec 16 14:07 state.json
+d6a19f1 2026-12-16 14:00:55 +0000 state 2026-12-16T14:00:55Z
+ M state.json
+--- state
+runs 1877 updated 2026-12-16T14:06:57.318Z commitT 2026-12-16T14:07:04.414Z
