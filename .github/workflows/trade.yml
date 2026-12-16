@@ -31,10 +31,24 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: node engine/run.js data-out/state.json config.json
+        shell: bash
+        run: node engine/run.js data-out/state.json config.json 2>&1 | tee engine.log
       - name: 存回帳戶狀態
+        shell: bash
         run: |
+          {
+            echo "### 引擎輸出"; echo '```'; tail -n 8 engine.log; echo '```'
+            echo "### data-out 狀態"; echo '```'
+            git -C data-out log --format='%h %ci %s' -1 2>&1 || echo "（data-out 沒有任何提交紀錄）"
+            git -C data-out status --short | head -n 10
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           cd data-out
           git add -A
-          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "state $(date -u +%FT%TZ)" || exit 0
-          git push --quiet origin data
+          if git diff --cached --quiet; then
+            echo "結果：引擎這次沒有寫入任何變更，未存檔" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "state $(date -u +%FT%TZ)"
+          git push origin data 2>&1 | tail -n 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "結果：已存檔 $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
