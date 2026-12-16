@@ -33,6 +33,19 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         shell: bash
         run: node engine/run.js data-out/state.json config.json 2>&1 | tee engine.log
+      - name: 留下診斷紀錄（debug 分支，只保留最新一筆）
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dbg && cd dbg
+          { date -u +%FT%TZ; echo "event=${GITHUB_EVENT_NAME} run=${GITHUB_RUN_NUMBER} node=$(node -v)"; echo "--- engine.log"; tail -n 40 ../engine.log 2>&1;
+            echo "--- data-out"; ls -la ../data-out 2>&1 | head -n 20; git -C ../data-out log --format='%h %ci %s' -2 2>&1; git -C ../data-out status --short 2>&1 | head -n 10;
+            echo "--- state"; node -e "try{const j=require('../data-out/state.json');console.log('runs',j.runs,'updated',new Date(j.updated).toISOString(),'commitT',j.commitT&&new Date(j.commitT).toISOString())}catch(e){console.log('state 讀取失敗',e.message)}"; } > last-run.txt
+          git init --quiet -b debug && git add -A
+          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "debug $(date -u +%FT%TZ)"
+          git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" debug || true
       - name: 存回帳戶狀態
         shell: bash
         run: |
