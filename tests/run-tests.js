@@ -201,6 +201,71 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     const bt = await backtest({ config: c2, hist5: { bars: { MXF: rows } }, fetch: async () => { throw new Error('不應連線'); } });
     assert(bt.results[0].note && /保證金/.test(bt.results[0].note), '保證金不足應附說明');
   });
+  /* ---------- 日線研究 ---------- */
+  const D = require('../engine/daily.js');
+  await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {
+    const csv = ['交易日期,契約,到期月份(週別),開盤價,最高價,最低價,收盤價,漲跌價,漲跌%,成交量,結算價,未沖銷契約數,最後最佳買價,最後最佳賣價,歷史最高價,歷史最低價,是否因訊息面暫停交易,交易時段,價差對單式委託成交量',
+      '2026/11/02,TX,202611  ,45000,45332,44700,45256,-44,-0.10%,52221,45227,120078,45246,45254,50440,44052,,一般,,',
+      '2026/11/02,TX,202611  ,45395,45420,44052,44433,-867,-1.91%,44305,-,-,44432,44448,50440,44052,,盤後,,',
+      '2026/11/02,TX,202612  ,44980,45433,44838,45344,-76,-0.17%,316,45335,3845,45347,45357,50560,27382,,一般,,',
+      '2026/11/02,TX,202701  ,45246,45454,45026,45410,-140,-0.31%,11,45488,125,45482,45495,47604,44500,,一般,,',
+      '2026/11/02,TX,202611W1,45000,45332,44700,45256,-44,-0.10%,5,45227,1,1,1,1,1,,一般,,',
+      '2026/11/02,TX,202611/202612    ,-,-,-,-,-,-,0,-,-,101,-,199,71,,一般,3,', ''].join('\r\n');
+    const o = D.parseFut(csv);
+    assert.deepStrictEqual(Object.keys(o), ['20261102']);
+    assert.deepStrictEqual(Object.keys(o['20261102']).sort(), ['202611', '202612'], '只留最近兩個月份');
+    assert.deepStrictEqual(o['20261102']['202611'], [45000, 45332, 44700, 45256, 52221], '應取一般時段而不是盤後');
+    const ix = D.parseIdx({ stat: 'OK', data: [['105/12/01', '9,245.55', '9,278.96', '9,241.78', '9,263.53']] });
+    assert.deepStrictEqual(ix['20161201'], [9245.55, 9278.96, 9241.78, 9263.53]);
+    assert.deepStrictEqual(D.parseFut('<!DOCTYPE HTML><html></html>'), {}, '查無資料的網頁應視為空');
+  });
+  await test('日線：換月時用前一天的價差平移舊 K 線，換月後不會跳回舊合約', () => {
+    const fut = { '20260113': { '202601': [100, 110, 90, 105, 900], '202602': [130, 140, 120, 135, 100] },
+      '20260114': { '202601': [105, 115, 95, 108, 300], '202602': [136, 146, 126, 140, 800] },
+      '20260115': { '202602': [141, 150, 131, 145, 900], '202603': [160, 170, 150, 165, 50] } };
+    const { bars, rolls } = D.continuous(fut);
+    assert.strictEqual(rolls.length, 1); assert.strictEqual(rolls[0].d, '20260114'); assert.strictEqual(rolls[0].delta, 30, '價差應為前一天兩合約收盤價差');
+    assert.deepStrictEqual(bars.map(b => b.c), [135, 140, 145]); assert.strictEqual(bars[0].raw, 105, '原始收盤價應保留'); assert.strictEqual(bars[1].roll, true);
+  });
+  await test('日線：收盤出訊號、隔天開盤價成交，不會用到當天之後的資料', () => {
+    const cfg = baseCfg(); cfg.init.fut = 1000000; cfg.slipPts = 2;
+    const mk = n => { const b = []; for (let i = 0; i < n; i++) { const base = i < 150 ? 20000 - i * 10 : 18500 + (i - 150) * 40, d = new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10).replace(/-/g, '');
+      b.push({ t: Date.UTC(2020, 0, 1 + i) / 1000 - 8 * 3600, d, o: base + 7, h: base + 30, l: base - 30, c: base, v: 1, raw: base, roll: false }); } return b; };
+    const bars = mk(220), s = { type: 'ma', fast: 5, slow: 20, dir: 'long', sl: 0, tp: 0, trail: 0, unit: 'atr' };
+    const r = D.simulate(bars, s, 'TMF', cfg);
+    assert(r.pnl > 0, '下跌後反轉上漲，做多應獲利');
+    /* 找出均線黃金交叉那一天，成交價應是隔天開盤價加滑價 */
+    let x = -1; for (let i = 100; i < bars.length; i++) if (Core.signal(bars.slice(0, i + 1), i, Object.assign({}, DEF, s), null) === 'buy') { x = i; break; }
+    assert(x > 0, '應有黃金交叉');
+    const S = { acct: { fut: Core.newAccount(1000000) }, sym: {}, q: {} }; const T = makeTrader(cfg, S, 86400, { TMF: Object.assign({}, DEF, s, { id: 'TMF', market: 'fut' }) });
+    T.actOn('fut', Object.assign({}, DEF, s, { id: 'TMF', market: 'fut' }), S.sym.TMF = {}, 'buy', bars[x + 1].o, bars[x + 1].t, true);
+    const full = D.simulate(bars.slice(0, x + 2), s, 'TMF', cfg), cutr = D.simulate(bars.slice(0, x + 1), s, 'TMF', cfg);
+    assert.strictEqual(cutr.pnl, 0, '訊號當天還不應該有部位');
+    assert.strictEqual(full.pnl, Math.round((bars[x + 1].c - S.acct.fut.pos.TMF.avg) * 10 - S.acct.fut.fees), '部位成本應為隔天開盤價加滑價');
+    assert.strictEqual(S.acct.fut.pos.TMF.avg, bars[x + 1].o + 2);
+    const bh = D.buyHold(bars, 'TMF', cfg); assert(bh.pnl < r.pnl, '這段先跌後漲，抱著不動應比均線差');
+  });
+  await test('日線：資料只補缺少的月份，研究結果包含對照組與分段驗證', async () => {
+    const calls = []; const now = Date.UTC(2026, 11, 16, 10);
+    const f = async (url, o) => { calls.push(url + (o && o.body ? '?' + o.body : ''));
+      if (url.includes('taifex')) { const m = decodeURIComponent(o.body).match(/queryStartDate=(\d{4})\/(\d{2})/), y = +m[1], mo = +m[2], nx = mo === 12 ? (y + 1) + '01' : y + String(mo + 1).padStart(2, '0'); let csv = '交易日期,契約,到期月份(週別),開盤價,最高價,最低價,收盤價,漲跌價,漲跌%,成交量,結算價,未沖銷契約數,最後最佳買價,最後最佳賣價,歷史最高價,歷史最低價,是否因訊息面暫停交易,交易時段,價差對單式委託成交量\r\n';
+        for (let d = 1; d <= 28; d++) { const wd = new Date(Date.UTC(y, mo - 1, d)).getUTCDay(); if (wd % 6 === 0 || (y === 2026 && mo === 12 && d > 16)) continue; const k = (y - 2016) * 365 + mo * 30 + d, p = Math.round(9000 + k * 8 + Math.sin(k / 9) * 400 + Math.sin(k / 2.3) * 120);
+          csv += [y + '/' + String(mo).padStart(2, '0') + '/' + String(d).padStart(2, '0'), 'TX', y + String(mo).padStart(2, '0') + '  ', p + 5, p + 60, p - 60, p, 0, '0%', d <= 15 ? 900 : 100, p, 1, 1, 1, 1, 1, '', '一般', '', ''].join(',') + '\r\n';
+          csv += [y + '/' + String(mo).padStart(2, '0') + '/' + String(d).padStart(2, '0'), 'TX', nx + '  ', p - 15, p + 40, p - 80, p - 20, 0, '0%', d <= 15 ? 100 : 900, p, 1, 1, 1, 1, 1, '', '一般', '', ''].join(',') + '\r\n'; }
+        return { ok: true, arrayBuffer: async () => new TextEncoder().encode(csv).buffer }; }
+      return { ok: true, json: async () => ({ stat: 'OK', data: [[(+url.match(/date=(\d{4})/)[1] - 1911) + '/' + url.match(/date=\d{4}(\d{2})/)[1] + '/05', '100', '110', '90', '105']] }) }; };
+    /* 測試用的 CSV 以 UTF-8 編碼，換掉解碼器 */
+    const TD = global.TextDecoder; global.TextDecoder = function () { return new TD('utf-8'); };
+    let H;
+    try { H = await D.fetchAll({ fetch: f, now, gap: 0 }); const n1 = calls.length; assert.strictEqual(n1, 242, '十年共 121 個月，兩個來源各抓一次');
+      assert(Object.keys(H.fut).length > 2000 && !H.errors.length);
+      await D.fetchAll({ fetch: f, now: now + 86400e3, hist: H, gap: 0 }); assert.strictEqual(calls.length - n1, 2, '再跑一次只更新當月');
+    } finally { global.TextDecoder = TD; }
+    const R = D.study(H, baseCfg(), { now });
+    assert.strictEqual(R.table.length, 132, '應比較 132 種組合'); assert(R.rolls > 100, '每個月應換月一次');
+    assert(R.bench && R.bench.pnl > 0 && R.all.n === 132 && R.rank.length >= 12 && R.rank.some(r => r.cur), '應含對照組、統計與目前使用的訊號');
+    assert(R.rank[0].years && Object.keys(R.rank[0].years).length >= 9, '應有逐年損益');
+  });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
 })();

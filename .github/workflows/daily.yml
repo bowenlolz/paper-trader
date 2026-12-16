@@ -1,0 +1,43 @@
+name: 日線回補與十年回測
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '40 9 * * 1-5'
+  push:
+    branches: [main]
+    paths: ['engine/daily.js', '.github/workflows/daily.yml']
+permissions:
+  contents: write
+concurrency:
+  group: paper-daily
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取出 data 分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git clone --quiet --depth 1 --branch data "$URL" data-out
+      - name: 下載期交所與證交所官方日線
+        run: node engine/daily.js fetch data-out/histD.json
+      - name: 十年回測與策略排行
+        run: node engine/daily.js study data-out/histD.json data-out/daily.json config.json
+      - name: 存回結果
+        run: |
+          # 下載要好幾分鐘，這段時間自動交易照常寫入 data 分支，所以只把這兩個檔案疊到最新版本上再推送
+          mkdir -p /tmp/keep && cp data-out/histD.json data-out/daily.json /tmp/keep/
+          cd data-out
+          for i in 1 2 3 4 5; do
+            git fetch --quiet --depth 1 origin data && git reset --quiet --hard FETCH_HEAD
+            cp /tmp/keep/histD.json /tmp/keep/daily.json .
+            git add histD.json daily.json
+            git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "daily $(date -u +%FT%TZ)" || exit 0
+            if git push --quiet origin data; then echo "已存回 data 分支"; exit 0; fi
+            sleep $((i * 7))
+          done
+          echo "::error::推送 data 分支失敗"; exit 1
