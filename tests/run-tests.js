@@ -4,7 +4,8 @@ const assert = require('assert'); const path = require('path'); const fs = requi
 const Core = require('../engine/core.js');
 const { runOnce, makeTrader, DEF, inNoEntry } = require('../engine/run.js');
 const { simulate, backtest } = require('../engine/backtest.js');
-const baseCfg = () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8'));
+/* 測試固定用 15 分 K，不受正式設定檔目前選用的週期影響 */
+const baseCfg = () => Object.assign(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8')), { tf: '15m' });
 const results = []; let failed = 0;
 async function test(name, fn) { try { await fn(); results.push('通過  ' + name); } catch (e) { failed++; results.push('失敗  ' + name + '\n      ' + String(e && e.stack || e).split('\n').slice(0, 3).join('\n      ')); } }
 const F = { cryptoRate: 0.001, twRate: 0.001425, twDisc: 1, twMin: 20, twTax: 0.003, etfTax: 0.001, futFee: 50, futTaxRate: 0.00002, futFeeBy: { TMF: 15 } };
