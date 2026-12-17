@@ -3,6 +3,7 @@
    每個交易日的檔案包含前一晚夜盤與當天日盤；日期欄位是實際日曆日 */
 const fs = require('fs'); const readline = require('readline'); const { spawn, execSync } = require('child_process');
 const PROD = { TX: 'TXF', MTX: 'MXF', TMF: 'TMF' }, BASE = 300;
+const KEEP = 30000; // 每個商品最多保留的 5 分 K 根數（約 130 個交易日）
 const out = process.argv[2] || 'hist5.json';
 
 function parseFile(zip) {
@@ -52,6 +53,20 @@ function parseFile(zip) {
     H.files.push(d); console.log(d, '新增 5 分 K', n);
   }
   if (!H.files.length) { console.error('沒有下載到任何檔案'); process.exit(1); }
+  /* 期交所只提供最近 30 個交易日，所以把之前已經存下來、更早的 K 線接在前面，歷史才會越存越長。
+     舊資料可能停在上一個合約的價位：用兩份資料重疊那段的收盤價差（取中位數）平移後再接上 */
+  const olds = [out, require('path').join(__dirname, 'seed-hist5.json')].map(p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } }).filter(o => o && o.bars);
+  let kept = 0;
+  for (const O of olds) for (const id of Object.keys(H.bars)) {
+    const nb = H.bars[id], ob = O.bars[id] || []; if (!nb.length || !ob.length || ob[0][0] >= nb[0][0]) continue;
+    const idx = new Map(nb.map(b => [b[0], b[4]])), diffs = ob.filter(b => idx.has(b[0])).map(b => idx.get(b[0]) - b[4]).sort((x, y) => x - y);
+    if (diffs.length < 20) continue; // 沒有足夠的重疊可以對齊就不接，避免接出假跳空
+    const delta = diffs[Math.floor(diffs.length / 2)], first = nb[0][0];
+    const head = ob.filter(b => b[0] < first).map(b => [b[0], b[1] + delta, b[2] + delta, b[3] + delta, b[4] + delta]);
+    H.bars[id] = head.concat(nb).slice(-KEEP); kept += head.length;
+  }
+  H.from = H.bars.TMF.length ? H.bars.TMF[0][0] : null; H.src = '期交所期貨每筆成交資料（每週回補最近 30 個交易日並累積）';
   fs.writeFileSync(out, JSON.stringify(H));
+  console.log('沿用先前存下的較早 K 線', kept, '根');
   console.log('完成：', H.files.length, '個交易日，', Object.keys(H.bars).map(k => k + ' ' + H.bars[k].length + ' 根').join('、'), '換月', JSON.stringify(H.rolls));
 })();
