@@ -1,5 +1,5 @@
 {
-  "tf": "15m",
+  "tf": "1h",
   "init": {
     "crypto": 10000,
     "tw": 1000000,
@@ -36,10 +36,10 @@
       "slow": 20,
       "lots": 1,
       "dir": "both",
-      "sl": 200,
-      "tp": 600,
+      "sl": 0,
+      "tp": 0,
       "unit": "pts",
-      "trail": 300,
+      "trail": 0,
       "dayLoss": 5000,
       "dayTrades": 3,
       "flat": true,

@@ -201,6 +201,16 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     const bt = await backtest({ config: c2, hist5: { bars: { MXF: rows } }, fetch: async () => { throw new Error('不應連線'); } });
     assert(bt.results[0].note && /保證金/.test(bt.results[0].note), '保證金不足應附說明');
   });
+  await test('引擎：15 分改 60 分時，把原有 K 線彙整成 60 分接著用，換週期當下不會亂下單', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = futCfg({ sl: 0, tp: 0, trail: 0 }); c.tf = '15m';
+    let S = null; for (let i = 0; i < 40; i++) { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now }); w.now += 900000; }
+    const n15 = S.sym.TMF.series.length, trades = S.acct.fut.trades.length; assert(n15 >= 30, '應已累積 15 分 K');
+    const first = S.sym.TMF.series[0], c2 = JSON.parse(JSON.stringify(c)); c2.tf = '1h';
+    S = await runOnce({ fetch: w.fetch, config: c2, state: S, now: w.now });
+    const ser = S.sym.TMF.series; assert.strictEqual(S.tf, '1h'); assert(ser.length >= Math.floor(n15 / 4) && ser.length < n15, '應彙整成較少根的 60 分 K');
+    assert(ser.every(b => b.t % 3600 === 0), '每根都應對齊整點'); assert.strictEqual(ser[0].o, first.o, '第一根開盤價應沿用');
+    assert.strictEqual(S.acct.fut.trades.length, trades, '換週期那一次不應下單');
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {

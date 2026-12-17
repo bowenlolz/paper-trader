@@ -194,7 +194,11 @@ async function runOnce(opt) {
     if (!a0 || (!a0.trades.length && !Object.keys(a0.pos).length && a0.cash0 !== init)) S.acct[m] = Core.newAccount(init);
   }
   S.sym = S.sym || {}; S.q = S.q || {}; S.bars = S.bars || {};
-  if (S.tf && S.tf !== tf) { for (const id in S.sym) { S.sym[id].lastEval = null; S.sym[id].series = []; } }
+  /* 換週期：新週期是舊週期的整數倍時（例如 15 分 → 60 分），把手上的 K 線彙整成新週期接著用，指標不必重新累積 */
+  if (S.tf && S.tf !== tf) { const old = TF[S.tf]; for (const id in S.sym) { const ss = S.sym[id]; ss.lastEval = null;
+    if (old && sec % old === 0 && Array.isArray(ss.series) && ss.series.length) { const map = new Map();
+      ss.series.forEach(b => { const t = b.t - b.t % sec, x = map.get(t); if (!x) map.set(t, { t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }); else { if (b.h > x.h) x.h = b.h; if (b.l < x.l) x.l = b.l; x.c = b.c; x.v += b.v || 0; } });
+      ss.series = Array.from(map.values()).sort((x, y) => x.t - y.t); } else ss.series = []; } }
   S.tf = tf; S.errors = {}; S.notes = {};
   /* 緊急暫停（config 的 paused）：所有標的視為關閉、不判斷訊號，下面會把現有部位平掉 */
   const paused = !!cfg.paused;
@@ -412,6 +416,8 @@ if (require.main === module) {
     /* 期貨沒有免費歷史 K 線，所以把每天抓到的 K 棒存檔，供回測使用（累積到一定數量才寫檔，避免檔案頻繁變動） */
     try {
       const hp = require('path').join(require('path').dirname(out), 'hist.json'); let H = null; try { H = JSON.parse(fs.readFileSync(hp, 'utf8')); } catch (e) {}
+      /* 換週期時把舊週期累積的 K 線另存一份，不直接丟掉 */
+      if (H && H.tf && H.tf !== S.tf) { try { fs.writeFileSync(hp.replace(/hist\.json$/, 'hist-' + H.tf + '.json'), JSON.stringify(H)); } catch (e) {} }
       if (!H || H.tf !== S.tf) H = { tf: S.tf, bars: {} };
       const sec = TF[S.tf], nowSec = Date.now() / 1000; let added = 0, fresh = !fs.existsSync(hp);
       H.rolls = H.rolls || {};
