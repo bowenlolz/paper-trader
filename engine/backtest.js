@@ -63,9 +63,11 @@ async function backtest(opt) {
       let bars;
       if (s.market === 'fut') {
         /* 期交所回補的 5 分 K 彙整成設定週期，再接上引擎每天自己存的 K 線 */
-        const map = new Map();
-        ((opt.hist5 && opt.hist5.bars && opt.hist5.bars[s.id]) || []).forEach(k => { const t = k[0] - k[0] % sec, x = map.get(t);
-          if (!x) map.set(t, { t, o: k[1], h: k[2], l: k[3], c: k[4], v: 0 }); else { if (k[2] > x.h) x.h = k[2]; if (k[3] < x.l) x.l = k[3]; x.c = k[4]; } });
+        const map = new Map(), src5 = (opt.hist5 && opt.hist5.bars && opt.hist5.bars[s.id]) || [];
+        /* 回補資料之後引擎才換月的話，回補的 K 線還停在舊合約價位，要平移同樣的價差才能接上 */
+        const rl = opt.state && opt.state.sym && opt.state.sym[s.id] && opt.state.sym[s.id].roll, adj = rl && src5.length && rl.t > src5[src5.length - 1][0] ? +rl.delta || 0 : 0;
+        src5.forEach(k => { const t = k[0] - k[0] % sec, x = map.get(t), o = k[1] + adj, hh = k[2] + adj, l = k[3] + adj, c = k[4] + adj;
+          if (!x) map.set(t, { t, o, h: hh, l, c, v: 0 }); else { if (hh > x.h) x.h = hh; if (l < x.l) x.l = l; x.c = c; } });
         const base = Array.from(map.values()).sort((x, y) => x.t - y.t), lastT = base.length ? base[base.length - 1].t : 0;
         const H = opt.hist && opt.hist.tf === tf ? opt.hist.bars[s.id] || [] : [];
         bars = base.concat(H.filter(k => k[0] > lastT).map(k => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: 0 })));

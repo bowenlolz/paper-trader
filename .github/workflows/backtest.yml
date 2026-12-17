@@ -9,7 +9,8 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: paper-trade
+  # 與自動交易分開排隊：排在同一組時，等待中的回測會被每 5 分鐘一次的交易觸發擠掉
+  group: paper-research
   cancel-in-progress: false
 jobs:
   run:
@@ -30,7 +31,15 @@ jobs:
         run: node engine/backtest.js data-out/backtest.json config.json
       - name: 存回結果
         run: |
+          # 自動交易每 5 分鐘會寫入 data 分支，所以只把這次產生的檔案疊到最新版本上再推送，失敗就重試
+          mkdir -p /tmp/keep && cp data-out/backtest.json /tmp/keep/
           cd data-out
-          git add backtest.json
-          git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "backtest $(date -u +%FT%TZ)" || exit 0
-          git push --quiet origin data
+          for i in 1 2 3 4 5; do
+            git fetch --quiet --depth 1 origin data && git reset --quiet --hard FETCH_HEAD
+            cp /tmp/keep/backtest.json .
+            git add backtest.json
+            git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "backtest $(date -u +%FT%TZ)" || exit 0
+            if git push --quiet origin data; then echo "已存回 data 分支"; exit 0; fi
+            sleep $((i * 7))
+          done
+          echo "::error::推送 data 分支失敗"; exit 1
