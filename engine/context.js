@@ -11,7 +11,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const num = x => { const f = parseFloat(String(x == null ? '' : x).replace(/,/g, '')); return isFinite(f) ? f : null; };
 const r2 = x => (x == null ? null : Math.round(x * 100) / 100);
 const tpe = ms => new Date(ms + 8 * 3600e3), ymd = d => d.toISOString().slice(0, 10).replace(/-/g, '');
-async function get(f, url, o) { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 15000);
+async function get(f, url, o) { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 25000);
   try { const r = await f(url, Object.assign({ signal: ac.signal }, o || {}, { headers: Object.assign({ 'User-Agent': UA }, (o && o.headers) || {}) })); if (!r.ok) throw new Error('HTTP ' + r.status); return r; } finally { clearTimeout(t); } }
 const big5 = async r => new TextDecoder('big5').decode(await r.arrayBuffer());
 const form = (ref, body) => ({ method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: ref }, body });
@@ -86,10 +86,12 @@ async function collect(opt) {
   const want = weekday && hm >= 14 * 60 + 40 ? today : null;
   const stale = want && (lastOf(C.inst) < want || lastOf(C.pcr) < want || lastOf(C.spot) < want || !C.breadth || C.breadth.d < want);
   const since = now - (C.dailyCheck || 0);
-  if (!C.dailyCheck || (stale && since > 30 * 60000) || since > 12 * 3600e3) {
-    C.dailyCheck = now; changed = true; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
+  /* 上次有來源失敗的話，10 分鐘後就重試 */
+  const failed = Object.keys(C.dailyErr || {}).length > 0;
+  if (!C.dailyCheck || (stale && since > 30 * 60000) || (failed && since > 10 * 60000) || since > 12 * 3600e3) {
+    C.dailyCheck = now; changed = true; C.dailyErr = {}; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
     const range = 'queryStartDate=' + q(from) + '&queryEndDate=' + q(T), keep = (o, n) => { const ks = Object.keys(o).sort(); ks.slice(0, Math.max(0, ks.length - n)).forEach(k => delete o[k]); };
-    const step = async (name, fn) => { try { const before = JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]); await fn(); if (JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]) !== before) changed = true; } catch (e) { errs[name] = String(e.message || e); } await sleep(1500 * gap); };
+    const step = async (name, fn) => { try { const before = JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]); await fn(); if (JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]) !== before) changed = true; } catch (e) { C.dailyErr[name] = /abort/i.test(String(e.message)) ? '連線逾時' : String(e.message || e); } await sleep(1500 * gap); };
     await step('inst', async () => { Object.assign(C.inst, parseFutInst(await big5(await get(f, 'https://www.taifex.com.tw/cht/3/futContractsDateDown', form('https://www.taifex.com.tw/cht/3/futContractsDate', range + '&commodityId=TXF'))))); keep(C.inst, 10); });
     await step('pcr', async () => { Object.assign(C.pcr, parsePcr(await big5(await get(f, 'https://www.taifex.com.tw/cht/3/pcRatioDown', form('https://www.taifex.com.tw/cht/3/pcRatio', range))))); keep(C.pcr, 10); });
     await step('turnover', async () => { const t = parseTurnover(await (await get(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json')).json()); if (t.length) { const m = {}; (C.turnover || []).concat(t).forEach(x => { m[x.d] = x; }); C.turnover = Object.keys(m).sort().slice(-10).map(k => m[k]); } });
@@ -100,7 +102,7 @@ async function collect(opt) {
       keep(C.spot, 10); });
     await step('breadth', async () => { const b = parseBreadth(await (await get(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=MS')).json()); if (b) C.breadth = b; });
   }
-  C.errors = errs; C.src = { rt: '證交所基本市況報導', fut: '期交所三大法人、Put/Call 比', spot: '證交所三大法人買賣金額、大盤統計' };
+  C.errors = Object.assign({}, C.dailyErr || {}, errs); C.src = { rt: '證交所基本市況報導', fut: '期交所三大法人、Put/Call 比', spot: '證交所三大法人買賣金額、大盤統計' };
   if (changed) C.updated = now;
   return { ctx: C, changed };
 }
