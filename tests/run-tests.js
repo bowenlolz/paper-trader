@@ -239,6 +239,33 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     for (let i = 0; i < 60 && S2.acct.fut.pos.TMF; i++) { w2.now += 900000; S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now }); }
     assert(!S2.acct.fut.pos.TMF, '價格碰到停損後引擎應自動平倉'); assert(/停損 1 點/.test(S2.acct.fut.trades.slice(-1)[0].reason));
   });
+  await test('盤面摘要：解析各來源，開盤時取樣、休市不重查，單一來源失敗不影響其他', async () => {
+    const X = require('../engine/context.js');
+    const mis = { msgArray: [{ c: 't00', n: '發行量加權股價指數', z: '38437.38', y: '38267.23', o: '39030.44', h: '39409.04', l: '38131.29', d: '20261218', tlong: String(Date.UTC(2026, 11, 18, 2, 30)) },
+      { c: '2330', n: '台積電', z: '-', b: '2125.0000_2120.0000_', a: '2130.0000_2135.0000_', y: '2090.0000', o: '2155', h: '2165', l: '2105', v: '48878', d: '20261218', tlong: '1' }] };
+    const m = X.parseMis(mis); assert.strictEqual(m.idx.pct, 0.44); assert.strictEqual(m.stk['2330'].p, 2127.5, '沒有成交價時用買賣價中間值'); assert.strictEqual(m.stk['2330'].pct, 1.79);
+    const inst = '日期,商品名稱,身份別,多方交易口數,多方交易契約金額(千元),空方交易口數,空方交易契約金額(千元),多空交易口數淨額,多空交易契約金額淨額(千元),多方未平倉口數,多方未平倉契約金額(千元),空方未平倉口數,空方未平倉契約金額(千元),多空未平倉口數淨額,多空未平倉契約金額淨額(千元)\r\n2026/12/17,臺股期貨,自營商,2941,1,4184,1,-1243,1,2129,1,3284,1,-1155,1\r\n2026/12/17,臺股期貨,投信,5162,1,212,1,4950,1,103167,1,3391,1,99776,1\r\n2026/12/17,臺股期貨,外資及陸資,60966,1,63375,1,-2409,1,4781,1,106716,1,-101935,1\r\n';
+    assert.deepStrictEqual(X.parseFutInst(inst), { '20261217': { d: -1155, t: 99776, f: -101935, ft: -2409 } });
+    assert.deepStrictEqual(X.parsePcr('日期,賣權成交量,買權成交量,買賣權成交量比率%,賣權未平倉量,買權未平倉量,買賣權未平倉量比率%\r\n2026/12/18,406742,456156,89.17,30645,80626,38.01,\r\n'), { '20261218': { vol: 89.17, oi: 38.01 } });
+    const spotJ = { stat: 'OK', date: '20261218', data: [['自營商(自行買賣)', '1', '1', '2,938,250,823'], ['自營商(避險)', '1', '1', '-1,156,898,395'], ['投信', '1', '1', '-1,082,472,535'], ['外資及陸資(不含外資自營商)', '1', '1', '20,770,858,207'], ['外資自營商', '0', '0', '0'], ['合計', '1', '1', '21,469,738,100']] };
+    assert.deepStrictEqual(X.parseSpot(spotJ), { d: '20261218', f: 207.71, t: -10.82, s: 17.81, all: 214.7 });
+    const brJ = { stat: 'OK', date: '20261218', tables: [{}, { title: '漲跌證券數合計', data: [['上漲(漲停)', '7,216(90)', '600(28)'], ['下跌(跌停)', '5,140(106)', '411(2)'], ['持平', '939', '69']] }] };
+    assert.deepStrictEqual(X.parseBreadth(brJ), { d: '20261218', up: 600, upLimit: 28, down: 411, downLimit: 2, flat: 69 });
+    const toJ = { stat: 'OK', data: [['115/12/18', '12,910,292,120', '1,059,704,025,774', '4,499,221', '38,437.38', '170.15']] };
+    assert.deepStrictEqual(X.parseTurnover(toJ), [{ d: '20261218', val: 10597, idx: 38437.38, chg: 170.15 }]);
+    /* 收集：週五 10:30 開盤中（期交所那兩個來源故障） */
+    const calls = []; const now = Date.UTC(2026, 11, 18, 2, 31);
+    const f = async (url, o) => { calls.push(url); if (/taifex/.test(url)) return { ok: false, status: 503 };
+      const j = /mis\.twse/.test(url) ? mis : /BFI82U/.test(url) ? spotJ : /MI_INDEX/.test(url) ? brJ : toJ; return { ok: true, json: async () => j }; };
+    const r1 = await X.collect({ fetch: f, now, gap: 0, state: { q: { TMF: { last: 38500, live: true } } } });
+    assert(r1.changed && r1.ctx.rt.live && r1.ctx.rt.basis === 63, '應算出期現貨價差'); assert.strictEqual(r1.ctx.hist.length, 1);
+    assert(r1.ctx.errors.inst && r1.ctx.errors.pcr && !r1.ctx.errors.spot, '期交所失敗時其他來源照常'); assert.strictEqual(r1.ctx.spot['20261218'].f, 207.71); assert.strictEqual(r1.ctx.breadth.up, 600);
+    assert(/台積電 2127.5（\+1.79%）/.test(X.text(r1.ctx, now)) && /外資 \+207.71/.test(X.text(r1.ctx, now)));
+    /* 週六凌晨：五分鐘後再跑一次不應再查任何來源 */
+    const sat = Date.UTC(2026, 11, 18, 17, 0), r2 = await X.collect({ fetch: f, now: sat, gap: 0, prev: r1.ctx, state: {} }); const n2 = calls.length;
+    const r3 = await X.collect({ fetch: f, now: sat + 300000, gap: 0, prev: r2.ctx, state: {} });
+    assert.strictEqual(calls.length, n2, '休市時五分鐘內不應重查'); assert.strictEqual(r3.changed, false); assert.strictEqual(r2.ctx.rt.live, false);
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {

@@ -33,6 +33,10 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         shell: bash
         run: node engine/run.js data-out/state.json config.json 2>&1 | tee engine.log
+      - name: 更新盤面摘要（權值股、法人籌碼等，抓不到不影響交易）
+        continue-on-error: true
+        timeout-minutes: 2
+        run: node engine/context.js data-out/context.json data-out/state.json
       - name: 存回帳戶狀態
         shell: bash
         run: |
@@ -50,5 +54,10 @@ jobs:
             exit 0
           fi
           git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "state $(date -u +%FT%TZ)"
-          git push origin data 2>&1 | tail -n 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          # 回測或日線工作剛好同時寫入 data 分支時，先對齊再推一次
+          for i in 1 2 3; do
+            if git push origin data 2>&1 | tail -n 5 | tee -a "$GITHUB_STEP_SUMMARY"; then break; fi
+            if [ "$i" = 3 ]; then echo "::error::推送 data 分支失敗"; exit 1; fi
+            git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" pull --quiet --rebase origin data || true
+          done
           echo "結果：已存檔 $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"

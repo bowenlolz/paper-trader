@@ -332,6 +332,7 @@ dialog.modal h2{margin:0 0 10px;font-size:16px;display:flex;justify-content:spac
     </section>
     <section class="panel"><h2>成交紀錄 <a id="csvlink" class="btn sm" target="_blank" rel="noopener" style="display:none">完整紀錄 CSV</a></h2><div class="tablebox sticky-col" id="trades"></div></section>
     <section class="panel"><h2>績效報表 <span class="muted" style="font-weight:400" id="rpmeta"></span></h2><div id="report"></div></section>
+    <section class="panel" id="cxsec" style="display:none"><h2>盤面摘要 <span class="muted" style="font-weight:400" id="cxmeta"></span></h2><div id="cxbox"></div></section>
     <section class="panel" id="aisec" style="display:none"><h2>Claude 的判斷 <span class="muted" style="font-weight:400" id="aimeta"></span></h2><div id="aibox"></div></section>
     <section class="panel"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
     <section class="panel" id="dailysec" style="display:none"><h2>日線十年回測 <span class="muted" style="font-weight:400" id="dymeta"></span></h2><div id="daily"></div></section>
@@ -546,6 +547,7 @@ async function load(manual){
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','backtest.json')); if(j&&j.results){BT=j; break;} }catch(e){} }
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','archive/trades.json')); if(Array.isArray(j)){AR=j; break;} }catch(e){} }
   for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','daily.json')); if(j&&j.rank){DY=j; break;} }catch(e){} }
+  for(const u of srcs){ try{ const j=await getJson(u.replace('state.json','context.json')); if(j&&j.v){CX=j; break;} }catch(e){} }
   if(rbtn&&manual){ rbtn.disabled=false; rbtn.textContent='↻ 更新'; toast('已更新最新行情與狀態'); }
   refLeft=refSec;
   renderAccModal();
@@ -1051,6 +1053,26 @@ async function setPaused(v){
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
   return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
 
+let CX=null;
+/* 盤面摘要：指數以外的資訊（權值股、期現貨價差、法人籌碼、選擇權、漲跌家數） */
+function renderCX(){
+  const sec=$('#cxsec'), box=$('#cxbox'); if(!sec||!box) return;
+  if(market!=='fut'||!CX){ sec.style.display='none'; return; }
+  sec.style.display=''; const sg=(v,dp)=>v==null?'—':(v>0?'+':'')+nf(v,dp||0), md=d=>d.slice(4,6)+'/'+d.slice(6,8), r=CX.rt;
+  const td=(v,dp)=>'<td class="num '+cls(v||0)+'">'+sg(v,dp)+'</td>';
+  $('#cxmeta').textContent=r&&r.t?(r.live?'即時・':'最後報價 ')+dtFmt.format(r.t):'';
+  let h='';
+  if(r&&r.idx){ h+='<div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;margin:4px 0 8px"><span>加權指數 <b>'+nf(r.idx.p,2)+'</b> <span class="'+cls(r.idx.pct)+'">'+sg(r.idx.pct,2)+'%</span></span>'+(r.basis!=null?'<span>期現貨價差 <b class="'+cls(r.basis)+'">'+sg(r.basis)+'</b> 點</span>':'')+
+    Object.keys(r.stk||{}).map(k=>'<span>'+esc(r.stk[k].n)+' '+nf(r.stk[k].p,r.stk[k].p<100?2:1)+' <span class="'+cls(r.stk[k].pct)+'">'+sg(r.stk[k].pct,2)+'%</span></span>').join('')+'</div>'; }
+  const ds=[...new Set(Object.keys(CX.inst||{}).concat(Object.keys(CX.spot||{}),Object.keys(CX.pcr||{})))].sort().slice(-5), tv={}; (CX.turnover||[]).forEach(x=>{tv[x.d]=x;});
+  if(ds.length){ const all=Object.keys(CX.inst||{}).sort();
+    h+='<div class="tablebox"><table><thead><tr><th>日期</th><th>外資台指期淨未平倉（口）</th><th>日增減</th><th>投信台指期</th><th>Put/Call 未平倉比</th><th>外資現貨（億）</th><th>投信現貨（億）</th><th>成交值（億）</th><th>加權漲跌</th></tr></thead><tbody>'+
+      ds.slice().reverse().map(d=>{ const i=(CX.inst||{})[d]||{}, pi=all.indexOf(d)>0?CX.inst[all[all.indexOf(d)-1]]:null, p=(CX.pcr||{})[d], sp=(CX.spot||{})[d]||{}, t=tv[d]||{};
+        return '<tr><td>'+md(d)+'</td>'+td(i.f)+td(pi&&i.f!=null&&pi.f!=null?i.f-pi.f:null)+td(i.t)+'<td class="num">'+(p?nf(p.oi,1)+'%':'—')+'</td>'+td(sp.f,1)+td(sp.t,1)+'<td class="num">'+(t.val?nf(t.val,0):'—')+'</td>'+td(t.chg,0)+'</tr>'; }).join('')+'</tbody></table></div>'; }
+  const b=CX.breadth; if(b) h+='<div style="margin-top:8px;font-size:13px">漲跌家數（'+md(b.d)+'）：上漲 <b class="'+cls(1)+'">'+b.up+'</b>（漲停 '+b.upLimit+'）・下跌 <b class="'+cls(-1)+'">'+b.down+'</b>（跌停 '+b.downLimit+'）・持平 '+b.flat+'</div>';
+  const er=Object.keys(CX.errors||{}); h+='<div class="hint">即時部分來自證交所基本市況報導，開盤時每 5 分鐘更新；法人與選擇權資料來自期交所、證交所，收盤後才公布。淨未平倉為正代表淨多單。'+(er.length?'這次有部分來源沒抓到，顯示的是較早的資料。':'')+'</div>';
+  box.innerHTML=h;
+}
 /* 由 Claude 判斷的標的：顯示最近一次決定、理由與引擎的執行結果 */
 function renderAI(){
   const sec=$('#aisec'), box=$('#aibox'); if(!sec||!box) return;
@@ -1101,7 +1123,7 @@ function renderDaily(){
     '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。全程固定 1 口，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
 }
 function renderBT(){
-  const box=$('#bt'); renderAI(); renderDaily(); if(!box||market==='overview') return;
+  const box=$('#bt'); renderCX(); renderAI(); renderDaily(); if(!box||market==='overview') return;
   const pc=(v,inv)=>'<td class="num '+(v==null?'':cls(inv?-v:v))+'">'+(v==null?'—':(v>0&&!inv?'+':'')+(inv&&v>0?'-':'')+nf(v,2)+'%')+'</td>';
   if(!BT){ box.innerHTML='<div class="empty">還沒有回測結果。到 GitHub 的 Actions 頁面執行一次「策略回測」；之後每次修改 config.json 會自動重跑。</div>'; $('#btmeta').textContent=''; return; }
   $('#btmeta').textContent='過去 '+BT.days+' 天・'+BT.tf.replace('m',' 分 K').replace('1h','60 分 K')+'・'+dtFmt.format(BT.updated)+' 計算';

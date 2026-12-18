@@ -29,6 +29,7 @@ if (L > 30) {
 }
 if (HD && HD.fut) { const db = D.continuous(HD.fut).bars, m = n => Math.round(db.slice(-n).reduce((x, b) => x + b.c, 0) / n);
   console.log('\n日 K（日盤，連續月）：20 日均', m(20), '、60 日均', m(60), '｜最近 12 天（日期 開 高 低 收）'); db.slice(-12).forEach(b => console.log(b.d, b.o, b.h, b.l, b.c)); }
+const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now));
 const tr = a.trades.slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
 try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').slice(-6).map(x => JSON.parse(x)); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, '價', x.price, '｜', x.reason)); } catch (e) {}
 const all = a.trades.filter(t => t.pnl != null && t.t >= (cfg.aiSince || Infinity)); const w = all.filter(t => t.pnl > 0).length;
