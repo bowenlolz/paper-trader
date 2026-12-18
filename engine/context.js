@@ -87,12 +87,17 @@ async function collect(opt) {
   const stale = want && (lastOf(C.inst) < want || lastOf(C.pcr) < want || lastOf(C.spot) < want || !C.breadth || C.breadth.d < want);
   const since = now - (C.dailyCheck || 0);
   /* 上次有來源失敗的話，10 分鐘後就重試 */
-  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt');
+  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt') || !Object.keys(C.inst || {}).length || !Object.keys(C.pcr || {}).length || !Object.keys(C.spot || {}).length;
   if (!C.dailyCheck || (stale && since > 30 * 60000) || (failed && since > 10 * 60000) || since > 12 * 3600e3) {
     C.dailyCheck = now; changed = true; C.dailyErr = {}; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
     const range = 'queryStartDate=' + q(from) + '&queryEndDate=' + q(T), keep = (o, n) => { const ks = Object.keys(o).sort(); ks.slice(0, Math.max(0, ks.length - n)).forEach(k => delete o[k]); };
     const step = async (name, fn) => { try { const before = JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]); await fn(); if (JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]) !== before) changed = true; } catch (e) { C.dailyErr[name] = /abort/i.test(String(e.message)) ? '連線逾時' : String(e.message || e); } await sleep(1500 * gap); };
-    await step('inst', async () => { Object.assign(C.inst, parseFutInst(await big5(await get(f, 'https://www.taifex.com.tw/cht/3/futContractsDateDown', form('https://www.taifex.com.tw/cht/3/futContractsDate', range + '&commodityId=TXF'))))); keep(C.inst, 10); });
+    /* 期交所這支查詢的結束日期不能晚於最新一筆資料的日期（假日或當天還沒公布時會回錯誤頁），所以從今天往前試 */
+    await step('inst', async () => { let got = null;
+      for (let back = 0; back < 5 && !got; back++) { const end = new Date(T.getTime() - back * 86400e3); if (back) await sleep(1200 * gap);
+        const txt = await big5(await get(f, 'https://www.taifex.com.tw/cht/3/futContractsDateDown', form('https://www.taifex.com.tw/cht/3/futContractsDate', 'queryStartDate=' + q(from) + '&queryEndDate=' + q(end) + '&commodityId=TXF')));
+        const o = parseFutInst(txt); if (Object.keys(o).length) got = o; }
+      if (!got) throw new Error('查無資料'); Object.assign(C.inst, got); keep(C.inst, 10); });
     await step('pcr', async () => { Object.assign(C.pcr, parsePcr(await big5(await get(f, 'https://www.taifex.com.tw/cht/3/pcRatioDown', form('https://www.taifex.com.tw/cht/3/pcRatio', range))))); keep(C.pcr, 10); });
     await step('turnover', async () => { const t = parseTurnover(await (await get(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json')).json()); if (t.length) { const m = {}; (C.turnover || []).concat(t).forEach(x => { m[x.d] = x; }); C.turnover = Object.keys(m).sort().slice(-10).map(k => m[k]); } });
     await step('spot', async () => { const s = parseSpot(await (await get(f, 'https://www.twse.com.tw/rwd/zh/fund/BFI82U?response=json')).json()); if (s) C.spot[s.d] = { f: s.f, t: s.t, s: s.s, all: s.all };
