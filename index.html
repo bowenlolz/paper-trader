@@ -332,6 +332,7 @@ dialog.modal h2{margin:0 0 10px;font-size:16px;display:flex;justify-content:spac
     </section>
     <section class="panel"><h2>成交紀錄 <a id="csvlink" class="btn sm" target="_blank" rel="noopener" style="display:none">完整紀錄 CSV</a></h2><div class="tablebox sticky-col" id="trades"></div></section>
     <section class="panel"><h2>績效報表 <span class="muted" style="font-weight:400" id="rpmeta"></span></h2><div id="report"></div></section>
+    <section class="panel" id="aisec" style="display:none"><h2>Claude 的判斷 <span class="muted" style="font-weight:400" id="aimeta"></span></h2><div id="aibox"></div></section>
     <section class="panel"><h2>策略回測 <span class="muted" style="font-weight:400" id="btmeta"></span></h2><div id="bt"></div></section>
     <section class="panel" id="dailysec" style="display:none"><h2>日線十年回測 <span class="muted" style="font-weight:400" id="dymeta"></span></h2><div id="daily"></div></section>
   </div>
@@ -356,7 +357,7 @@ const MKB={crypto:'幣',tw:'台股',fut:'期貨',sys:'系統'};
 const FUTM={TXF:200,MXF:50,TMF:10};
 const FUTN={TMF:'微型臺指（微台）',MXF:'小型臺指（小台）',TXF:'臺指期（大台）'};
 const TF={'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400};
-const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉'],['combo','綜合（多個指標一起判斷）']];
+const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉'],['combo','綜合（多個指標一起判斷）'],['ai','由 Claude 判斷（盤面＋新聞）']];
 const INDN={ma:'均線',kd:'KD',rsi:'RSI',macd:'MACD'};
 const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,dayLoss:0,dayTrades:0,flat:false,night:true,noEntry:'',pauseNew:false};
 
@@ -1050,6 +1051,20 @@ async function setPaused(v){
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
   return '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" style="max-width:100%" role="img" aria-label="回測權益走勢"><line x1="0" x2="'+W+'" y1="'+y(0)+'" y2="'+y(0)+'" stroke="var(--line)" stroke-dasharray="3 3"/><polyline fill="none" stroke="'+c+'" stroke-width="1.6" points="'+curve.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')+'"/></svg>'; }
 
+/* 由 Claude 判斷的標的：顯示最近一次決定、理由與引擎的執行結果 */
+function renderAI(){
+  const sec=$('#aisec'), box=$('#aibox'); if(!sec||!box) return;
+  const list=(S&&market!=='overview'?syms(market):[]).filter(z=>z.type==='ai'&&z.on!==false);
+  if(!list.length){ sec.style.display='none'; return; }
+  sec.style.display=''; const act={long:'做多',short:'放空',flat:'平倉出場',hold:'維持現狀'};
+  $('#aimeta').textContent='排程定時看盤面與新聞後決定，引擎照著執行';
+  box.innerHTML=list.map(z=>{ const ss=(S.sym&&S.sym[z.id])||{}, a=ss.ai, r=ss.aiRisk||{};
+    if(!a) return '<div class="empty">'+esc(z.id)+'：還沒有收到判斷。下一次排程時間到就會出現。</div>';
+    return '<div style="margin:6px 0 10px"><div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center"><b>'+esc(z.id)+'</b><span class="tag '+(a.action==='long'?'ok':a.action==='short'?'warn':'on')+'">'+(act[a.action]||esc(a.action))+'</span><span class="muted">'+dtFmt.format(a.ts||a.at)+'</span><span>結果：'+esc(a.result||'')+'</span>'+
+      ((a.action==='long'||a.action==='short')?'<span class="muted">停損 '+nf(a.sl,0)+' 點'+(a.tp?'・停利 '+nf(a.tp,0)+' 點':'')+(a.trail?'・移動停利 '+nf(a.trail,0)+' 點':'')+'</span>':'')+'</div>'+
+      '<div style="margin-top:6px;white-space:normal;line-height:1.6">'+esc(a.reason||'')+'</div></div>'; }).join('')+
+    '<div class="hint">每次判斷的完整紀錄（含參考的新聞）存在 GitHub 的 ai/journal.jsonl。停損停利由引擎每根 K 線檢查；收盤前平倉、單日上限、禁入時段與回撤保護照常生效。這種做法沒辦法回測，好壞只能看之後累積的實際紀錄。</div>';
+}
 let DY=null;
 /* 日線十年回測：期交所官方日線、132 種指標組合，與「買進抱著不動」對照 */
 function renderDaily(){
@@ -1086,7 +1101,7 @@ function renderDaily(){
     '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。全程固定 1 口，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
 }
 function renderBT(){
-  const box=$('#bt'); renderDaily(); if(!box||market==='overview') return;
+  const box=$('#bt'); renderAI(); renderDaily(); if(!box||market==='overview') return;
   const pc=(v,inv)=>'<td class="num '+(v==null?'':cls(inv?-v:v))+'">'+(v==null?'—':(v>0&&!inv?'+':'')+(inv&&v>0?'-':'')+nf(v,2)+'%')+'</td>';
   if(!BT){ box.innerHTML='<div class="empty">還沒有回測結果。到 GitHub 的 Actions 頁面執行一次「策略回測」；之後每次修改 config.json 會自動重跑。</div>'; $('#btmeta').textContent=''; return; }
   $('#btmeta').textContent='過去 '+BT.days+' 天・'+BT.tf.replace('m',' 分 K').replace('1h','60 分 K')+'・'+dtFmt.format(BT.updated)+' 計算';

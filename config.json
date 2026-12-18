@@ -31,7 +31,7 @@
       "market": "fut",
       "id": "TMF",
       "on": true,
-      "type": "combo",
+      "type": "ai",
       "fast": 5,
       "slow": 20,
       "lots": 1,
@@ -156,5 +156,6 @@
     "on": true,
     "hour": 14
   },
-  "slipPts": 2
+  "slipPts": 2,
+  "aiSince": 1797614855196
 }

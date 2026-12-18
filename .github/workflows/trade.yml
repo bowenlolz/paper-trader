@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['config.json', 'engine/**', '.github/workflows/trade.yml']
+    paths: ['config.json', 'engine/**', 'ai/decision.json', '.github/workflows/trade.yml']
 permissions:
   contents: write
 concurrency:

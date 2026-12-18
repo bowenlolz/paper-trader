@@ -212,6 +212,33 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     assert(ser.every(b => b.t % 3600 === 0), '每根都應對齊整點'); assert.strictEqual(ser[0].o, first.o, '第一根開盤價應沿用');
     assert.strictEqual(S.acct.fut.trades.length, trades, '換週期那一次不應下單');
   });
+  await test('Claude 判斷：照決定進出場一次、不重複執行，逾時作廢，禁入時段不進場，停損由引擎執行', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = futCfg({ type: 'ai', dir: 'both', sl: 0, tp: 0, trail: 0 });
+    let S = null; const run = async dec => { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now, decision: dec ? { items: [dec] } : null }); w.now += 300000; return S; };
+    for (let i = 0; i < 6; i++) await run(null);
+    assert.strictEqual(S.acct.fut.trades.length, 0, '沒有決定時不應自己下單');
+    const d1 = { id: 'a1', ts: w.now - 60000, symbol: 'TMF', action: 'long', sl: 120, tp: 0, reason: '測試做多' };
+    await run(d1); assert.strictEqual(S.acct.fut.pos.TMF.qty, 1, '應買進 1 口'); assert(/Claude 判斷做多/.test(S.acct.fut.trades[0].reason));
+    assert.strictEqual(S.sym.TMF.ai.result, '已進場'); assert.deepStrictEqual(S.sym.TMF.aiRisk, { sl: 120, tp: 0, trail: 0 });
+    await run(d1); assert.strictEqual(S.acct.fut.trades.length, 1, '同一個決定不應重複執行');
+    await run({ id: 'a2', ts: w.now - 60000, symbol: 'TMF', action: 'short', sl: 150, reason: '反手' });
+    assert.strictEqual(S.acct.fut.pos.TMF.qty, -1, '應平多單並放空'); assert.strictEqual(S.acct.fut.trades.length, 3);
+    await run({ id: 'a3', ts: w.now - 60000, symbol: 'TMF', action: 'hold', reason: '續抱' }); assert.strictEqual(S.acct.fut.trades.length, 3); assert.strictEqual(S.sym.TMF.ai.result, '續抱');
+    await run({ id: 'a4', ts: w.now - 60000, symbol: 'TMF', action: 'flat', reason: '出場' }); assert(!S.acct.fut.pos.TMF, '應平倉');
+    const n = S.acct.fut.trades.length;
+    await run({ id: 'a5', ts: w.now - 45 * 60000, symbol: 'TMF', action: 'long', sl: 100, reason: '太舊' });
+    assert.strictEqual(S.acct.fut.trades.length, n, '超過 30 分鐘的決定不應執行'); assert.strictEqual(S.sym.TMF.ai.result, '逾時未執行');
+    const c2 = JSON.parse(JSON.stringify(c)); c2.symbols[0].noEntry = '00:00-23:59';
+    S = await runOnce({ fetch: w.fetch, config: c2, state: S, now: w.now, decision: { items: [{ id: 'a6', ts: w.now - 60000, symbol: 'TMF', action: 'long', sl: 100, reason: '禁入' }] } });
+    assert.strictEqual(S.acct.fut.trades.length, n, '禁止進場時段不應進場'); assert(/禁止進場/.test(S.sym.TMF.ai.result));
+    /* 停損：做多後行情下跌超過停損點數，引擎自己平倉 */
+    const w2 = world({ drop: true }); w2.now = Date.UTC(2026, 11, 8, 2, 0); let S2 = null;
+    for (let i = 0; i < 3; i++) { S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now }); w2.now += 300000; }
+    S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now, decision: { items: [{ id: 'b1', ts: w2.now - 1000, symbol: 'TMF', action: 'long', sl: 1, reason: '停損測試' }] } });
+    assert.strictEqual(S2.acct.fut.pos.TMF.qty, 1);
+    for (let i = 0; i < 60 && S2.acct.fut.pos.TMF; i++) { w2.now += 900000; S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now }); }
+    assert(!S2.acct.fut.pos.TMF, '價格碰到停損後引擎應自動平倉'); assert(/停損 1 點/.test(S2.acct.fut.trades.slice(-1)[0].reason));
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {
@@ -272,7 +299,8 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
       assert(Object.keys(H.fut).length > 2000 && !H.errors.length);
       await D.fetchAll({ fetch: f, now: now + 86400e3, hist: H, gap: 0 }); assert.strictEqual(calls.length - n1, 2, '再跑一次只更新當月');
     } finally { global.TextDecoder = TD; }
-    const R = D.study(H, baseCfg(), { now });
+    const dc = baseCfg(); dc.symbols = [{ market: 'fut', id: 'TMF', on: true, type: 'combo', use: ['ma', 'kd'], need: 2, fast: 5, slow: 20, dir: 'both' }]; // 不受正式設定影響
+    const R = D.study(H, dc, { now });
     assert.strictEqual(R.table.length, 132, '應比較 132 種組合'); assert(R.rolls > 100, '每個月應換月一次');
     assert(R.bench && R.bench.pnl > 0 && R.all.n === 132 && R.rank.length >= 12 && R.rank.some(r => r.cur), '應含對照組、統計與目前使用的訊號');
     assert(R.rank[0].years && Object.keys(R.rank[0].years).length >= 9, '應有逐年損益');

@@ -135,7 +135,7 @@ function makeTrader(cfg, S, sec, byId) {
     if (m === 'crypto') return Math.floor(budget / p * 1e6) / 1e6;
     const lot = s.odd ? 1 : 1000; return Math.floor(budget / p / lot) * lot;
   };
-  const label = s => (s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', custom: '自訂條件' }[s.type] || ''));
+  const label = s => (s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', custom: '自訂條件', ai: 'Claude 判斷' }[s.type] || ''));
   /* 單日虧損上限、單日進場次數上限：碰到就當天不再進場（已有部位仍照常出場） */
   const canOpen = (m, s, ss, tSec) => {
     const key = dayKey(m, tSec), d = ss.day && ss.day.key === key ? ss.day : { pnl: 0, entries: 0 }; let why = null;
@@ -181,7 +181,7 @@ function makeTrader(cfg, S, sec, byId) {
       actOn(m, s, ss, sig, b.c, b.t + sec, !s.pauseNew && !inNoEntry(s.noEntry, b.t + sec));
     }
   };
-  return { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev };
+  return { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen };
 }
 
 async function runOnce(opt) {
@@ -204,9 +204,11 @@ async function runOnce(opt) {
   const paused = !!cfg.paused;
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s, paused ? { on: false } : null)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
+  /* Claude 判斷的標的：停損停利用最近一次決定給的點數 */
+  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0 }); } });
   S.events = []; S.eventItems = [];
   const T = makeTrader(cfg, S, sec, byId);
-  const { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev } = T;
+  const { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen } = T;
   if (S.updated && now - S.updated > 30 * 60000 && now - (S.gapT || 0) > 6 * 3600e3 && (S.gapT = now) && syms.some(s => s.on && (s.market === 'crypto' || (s.market === 'fut' && futSession(now) && futSession(S.updated)))))
     ev('排程中斷了約 ' + Math.round((now - S.updated) / 60000) + ' 分鐘，這段期間的訊號已用 K 棒收盤價補判斷', 'sys');
 
@@ -323,6 +325,34 @@ async function runOnce(opt) {
     doneSet.add(cmd.id); S.doneCmds.push(cmd.id);
   }
   if (S.doneCmds.length > 100) S.doneCmds = S.doneCmds.slice(-100);
+  /* 由 Claude 判斷進出場：排程的 Claude 工作階段把決定寫進 ai/decision.json，引擎在這裡照做一次。
+     停損停利（點數）跟著決定一起給，之後每根 K 線由引擎自己檢查；收盤前平倉、單日上限、禁入時段、回撤保護照常生效 */
+  for (const d of ((opt.decision && opt.decision.items) || [])) {
+    if (!d || !d.id || !d.symbol) continue;
+    const s = byId[d.symbol], m = s && s.market; if (!s || s.type !== 'ai' || !S.acct[m]) continue;
+    const ss = S.sym[s.id] || (S.sym[s.id] = {}); if (ss.aiId === d.id) continue;
+    const done = res => { ss.aiId = d.id; ss.ai = { id: d.id, ts: d.ts || null, action: d.action, sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0, reason: String(d.reason || '').slice(0, 400), result: res, at: now }; };
+    const name = spec(m, s.id).name, qv = S.q[s.id], why = String(d.reason || '').replace(/\s+/g, ' ').slice(0, 60);
+    if (!d.ts || now - d.ts > 30 * 60000) { done('逾時未執行'); ev(name + ' Claude 的判斷超過 30 分鐘沒有被執行，已作廢', m); continue; }
+    if (!(qv && qv.last != null && (m === 'crypto' || qv.live))) continue; // 休市或暫時沒有報價：下次再試，超過 30 分鐘作廢
+    const p = posOf(m, s.id), qty = p ? p.qty : 0, want = d.action === 'long' ? 1 : d.action === 'short' ? -1 : 0;
+    if (d.action === 'hold') {
+      if (qty && (+d.sl > 0 || +d.tp > 0 || +d.trail > 0)) ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 };
+      done(qty ? '續抱' : '觀望'); continue;
+    }
+    if (d.action !== 'long' && d.action !== 'short' && d.action !== 'flat') { done('無效的指令'); continue; }
+    if (qty && Math.sign(qty) !== want) { if (!order(m, s.id, -Math.sign(qty), Math.abs(qty), qv.last, nowSec, 'Claude 判斷平倉｜' + why)) continue; }
+    if (!want) { done(qty ? '已平倉' : '原本就沒有部位'); continue; }
+    if (qty && Math.sign(qty) === want) { ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 }; done('已有同方向部位，更新停損停利'); continue; }
+    let block = null;
+    if (paused) block = '系統已緊急暫停'; else if (S.acct[m].halt) block = '回撤保護暫停中'; else if (s.pauseNew) block = '已設定暫停新進場';
+    else if (inNoEntry(s.noEntry, nowSec)) block = '目前是禁止進場時段'; else if (want < 0 && !(m === 'fut' && s.dir === 'both')) block = '設定為只做多';
+    else if (!canOpen(m, s, ss, nowSec)) block = '已達單日上限';
+    if (block) { done('未進場：' + block); ev(name + ' Claude 判斷' + (want > 0 ? '做多' : '放空') + '，但' + block + '，沒有進場', m); continue; }
+    ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 }; Object.assign(s, { unit: 'pts' }, ss.aiRisk); ss.atrNow = null;
+    const n = sizeFor(m, s, qv.last);
+    if (n > 0 && order(m, s.id, want, n, qv.last, nowSec, 'Claude 判斷' + (want > 0 ? '做多' : '放空') + '｜' + why)) done('已進場'); else done('下單失敗');
+  }
   if (paused) {
     let left = 0;
     for (const m of ['crypto', 'tw', 'fut']) for (const id of Object.keys(S.acct[m].pos)) { const p = S.acct[m].pos[id], qv = S.q[id]; if (qv && qv.live && qv.last != null && (m !== 'fut' || FUT[id])) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), qv.last, nowSec, '緊急平倉'); if (S.acct[m].pos[id]) left++; }
@@ -382,7 +412,8 @@ if (require.main === module) {
   /* 每分鐘觸發時，沒有新 K 棒、沒有成交也沒有事件就不存檔，避免 data 分支每分鐘多一筆紀錄 */
   const snap = st => JSON.stringify([Object.keys((st && st.sym) || {}).sort().map(k => [k, st.sym[k].lastEval]), ['crypto', 'tw', 'fut'].map(m => (st && st.acct && st.acct[m] ? [st.acct[m].trades.length, Object.keys(st.acct[m].pos).length, !!st.acct[m].halt] : 0))]);
   const before = snap(state), lastCommit = (state && state.commitT) || 0;
-  runOnce({ config: cfg, state }).then(async S => {
+  let decision = null; try { decision = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(process.argv[3] || 'config.json'), 'ai', 'decision.json'), 'utf8')); } catch (e) {}
+  runOnce({ config: cfg, state, decision }).then(async S => {
     /* 手機通知：Discord webhook 或 Telegram 機器人，金鑰放在 GitHub Secrets */
     const env = process.env, chan = { discord: !!env.DISCORD_WEBHOOK_URL, telegram: !!(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) };
     const lines = S.events.slice(); const key = JSON.stringify(chan);

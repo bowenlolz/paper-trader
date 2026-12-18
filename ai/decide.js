@@ -1,0 +1,31 @@
+'use strict';
+/* 給排程的 Claude 工作階段用：寫下這一次的判斷，推上 GitHub 後引擎會在幾分鐘內照做。
+   用法：node ai/decide.js <long|short|flat|hold> --sl 180 [--tp 400] [--trail 0] --reason "理由" [--news "新聞一｜新聞二"] [--symbol TMF] [--dry]
+   long＝做多（有空單會先平掉）、short＝放空、flat＝平倉出場、hold＝維持現狀。進場一定要給停損點數（50～600）。 */
+const fs = require('fs'), path = require('path'), { execSync } = require('child_process');
+const root = path.join(__dirname, '..'), argv = process.argv.slice(2), action = argv[0];
+const opt = k => { const i = argv.indexOf('--' + k); return i > 0 ? argv[i + 1] : null; }, die = m => { console.error('錯誤：' + m); process.exit(1); };
+if (!['long', 'short', 'flat', 'hold'].includes(action)) die('第一個參數要是 long、short、flat 或 hold');
+const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry');
+if (reason.length < 10) die('--reason 請寫清楚判斷理由（至少 10 個字）');
+if ((action === 'long' || action === 'short') && !(sl >= 50 && sl <= 600)) die('進場一定要給停損點數 --sl（50～600 點）');
+if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小');
+const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')), s = (cfg.symbols || []).find(x => x.id === symbol);
+if (!s || s.type !== 'ai') die(symbol + ' 目前不是「由 Claude 判斷」模式，沒有寫入');
+const sh = c => execSync(c, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+let price = null, pos = null; try { sh("git fetch -q origin '+data:refs/remotes/origin/data'"); const S = JSON.parse(sh('git show origin/data:state.json')); price = S.q[symbol] && S.q[symbol].last; const p = S.acct.fut.pos[symbol]; pos = p ? p.qty : 0; } catch (e) {}
+const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
+const d = { id, ts, symbol, market: 'fut', action, sl, tp, trail, reason };
+const news = (opt('news') || '').split(/[｜|]/).map(x => x.trim()).filter(Boolean).slice(0, 6);
+console.log(JSON.stringify(Object.assign({ price, pos, news }, d), null, 1));
+if (dry) { console.log('（--dry：沒有寫入）'); process.exit(0); }
+fs.writeFileSync(path.join(__dirname, 'decision.json'), JSON.stringify({ items: [d] }, null, 1) + '\n');
+fs.appendFileSync(path.join(__dirname, 'journal.jsonl'), JSON.stringify(Object.assign({}, d, { price, pos, news })) + '\n');
+/* 推上 GitHub；剛好有別人同時更新就重新對齊再推一次 */
+try {
+  sh('git add ai/decision.json ai/journal.jsonl');
+  sh('git -c user.name="Claude" -c user.email="noreply@anthropic.com" commit -q -m "Claude 判斷：' + symbol + ' ' + action + '"');
+  let ok = false; for (let i = 0; i < 4 && !ok; i++) { try { sh('git push -q origin HEAD:main'); ok = true; } catch (e) { try { sh('git pull -q --rebase origin main'); } catch (e2) {} } }
+  if (!ok) die('推送失敗，這次判斷沒有送出');
+  console.log('已送出，引擎會在幾分鐘內執行。');
+} catch (e) { die('送出失敗：' + String(e.message).split('\n').slice(0, 3).join(' ')); }
