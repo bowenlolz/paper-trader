@@ -87,7 +87,7 @@ async function collect(opt) {
   const stale = want && (lastOf(C.inst) < want || lastOf(C.pcr) < want || lastOf(C.spot) < want || !C.breadth || C.breadth.d < want);
   const since = now - (C.dailyCheck || 0);
   /* 上次有來源失敗的話，10 分鐘後就重試 */
-  const failed = Object.keys(C.dailyErr || {}).length > 0;
+  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt');
   if (!C.dailyCheck || (stale && since > 30 * 60000) || (failed && since > 10 * 60000) || since > 12 * 3600e3) {
     C.dailyCheck = now; changed = true; C.dailyErr = {}; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
     const range = 'queryStartDate=' + q(from) + '&queryEndDate=' + q(T), keep = (o, n) => { const ks = Object.keys(o).sort(); ks.slice(0, Math.max(0, ks.length - n)).forEach(k => delete o[k]); };
