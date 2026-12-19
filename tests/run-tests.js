@@ -332,6 +332,45 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     assert(R.bench && R.bench.pnl > 0 && R.all.n === 132 && R.rank.length >= 12 && R.rank.some(r => r.cur), '應含對照組、統計與目前使用的訊號');
     assert(R.rank[0].years && Object.keys(R.rank[0].years).length >= 9, '應有逐年損益');
   });
+  await test('新功能：移動停利啟動門檻（trailAct）、趨勢濾網（trendMa）、AI 模式訊號進度與保底停損', async () => {
+    const lv0 = Core.riskLevels('fut', { unit: 'pts', sl: 200, tp: 0, trail: 150, trailAct: 300 }, { qty: 1, avg: 40000 }, { best: 40200 });
+    assert.strictEqual(lv0.stop, 39800, '獲利未達 300 點啟動門檻，不應提前啟動移動停損'); assert(!lv0.isTrail);
+    const lv1 = Core.riskLevels('fut', { unit: 'pts', sl: 200, tp: 0, trail: 150, trailAct: 300 }, { qty: 1, avg: 40000 }, { best: 40350 });
+    assert.strictEqual(lv1.stop, 40200, '獲利超過 300 點後啟動移動停利'); assert(lv1.isTrail);
+    const dnBars = Array.from({ length: 80 }, (_, i) => { const c = 200 - i + (i > 70 ? (i - 70) * 1.5 : 0); return { t: i * 900, o: c, h: c + 1, l: c - 1, c, v: 1 }; });
+    const tr = Core.trendDir(dnBars, dnBars.length - 1, 60);
+    assert(tr && tr.dir === 'dn', '空頭排列收盤低於 MA60 應判定偏空');
+    const aiVs = Core.voteStatus(dnBars, dnBars.length - 1, { type: 'ai', fast: 5, slow: 20, trendMa: 60 });
+    assert(aiVs.ready && /Claude/.test(aiVs.summary) && aiVs.items.length >= 3, 'AI 模式訊號進度應顯示參考指標');
+    /* AI 模式未給 aiRisk.sl 時保留 config 保底停損 */
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0);
+    const c = futCfg({ type: 'ai', unit: 'pts', sl: 1, tp: 0, trail: 0 });
+    let S = null;
+    for (let i = 0; i < 3; i++) { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now }); w.now += 300000; }
+    S.acct.fut.pos.TMF = { qty: 1, avg: S.q.TMF.last }; S.sym.TMF.best = S.q.TMF.last;
+    for (let i = 0; i < 60 && S.acct.fut.pos.TMF; i++) { w.now += 900000; S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now }); }
+    assert(!S.acct.fut.pos.TMF && /停損 1 點/.test(S.acct.fut.trades.slice(-1)[0].reason), 'AI 無自訂停損時應由保底停損保護');
+  });
+  await test('新功能：台股回測 Yahoo 429 時自動改用證交所官方日線（STOCK_DAY）', async () => {
+    const c = baseCfg(); c.symbols = [{ market: 'tw', id: '0050', name: '元大台灣50', on: true, type: 'ma', fast: 5, slow: 20, pct: 20, odd: true, sl: 3, tp: 8 }]; delete c.paused;
+    const f = async url => {
+      if (url.includes('yahoo.com')) return { ok: false, status: 429, json: async () => ({}) };
+      if (url.includes('STOCK_DAY')) {
+        const m = url.match(/date=(\d{4})(\d{2})01/), y = +m[1] - 1911, mo = m[2];
+        const data = [];
+        for (let d = 1; d <= 24; d++) {
+          const k = (+m[1] - 2026) * 365 + (+mo) * 30 + d, p = (85 + Math.sin(k / 5) * 4).toFixed(2);
+          data.push([y + '/' + mo + '/' + String(d).padStart(2, '0'), '5000000', '400000000', p, (+p + 0.5).toFixed(2), (+p - 0.5).toFixed(2), p, '0', '100']);
+        }
+        return { ok: true, status: 200, json: async () => ({ stat: 'OK', data }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const r = await backtest({ config: c, fetch: f, now: Date.UTC(2026, 11, 19, 12, 0) });
+    assert(!r.results[0].error, r.results[0].error);
+    assert.strictEqual(r.results[0].tf, '1d');
+    assert(r.results[0].note && /證交所官方日線/.test(r.results[0].note));
+  });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
 })();

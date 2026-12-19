@@ -2,19 +2,37 @@
 /* 模擬交易引擎：每次執行抓最新 K 線，補判斷上次執行後收盤的 K 棒，更新 state.json */
 const fs = require('fs');
 const Core = require('./core.js');
-const TF = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600 };
+const TF = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400 };
 const FUT = { TXF: { name: '臺指期', mult: 200 }, MXF: { name: '小型臺指', mult: 50 }, TMF: { name: '微型臺指', mult: 10 } };
 const DEF = { on: false, pauseNew: false, type: 'ma', fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80,
   buy: { l: 'close', op: 'xup', r: 'ma20', rv: 0 }, sell: { l: 'close', op: 'xdn', r: 'ma20', rv: 0 },
   pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false,
-  unit: 'pct', trail: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '' };
+  unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '' };
 const UA = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
-const num = x => { const f = parseFloat(x); return isFinite(f) ? f : null; };
+const num = x => { const f = parseFloat(String(x == null ? '' : x).replace(/,/g, '')); return isFinite(f) ? f : null; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function getJson(f, url, opts) {
-  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 15000);
-  try { const r = await f(url, Object.assign({ signal: ac.signal }, opts || {})); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
-  finally { clearTimeout(t); }
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 15000);
+    try {
+      const r = await f(url, Object.assign({ signal: ac.signal }, opts || {}));
+      if (!r.ok) {
+        const err = new Error('HTTP ' + r.status);
+        if ((r.status === 520 || r.status === 502 || r.status === 504) && attempt < 2) {
+          lastErr = err; await sleep(600 * (attempt + 1)); continue;
+        }
+        throw err;
+      }
+      return await r.json();
+    } catch (e) {
+      lastErr = e;
+      if (e && e.name === 'AbortError' && attempt < 2) { await sleep(600 * (attempt + 1)); continue; }
+      throw e;
+    } finally { clearTimeout(t); }
+  }
+  throw lastErr;
 }
 async function cryptoBars(f, id, tf) {
   let err;
@@ -44,6 +62,32 @@ async function twBars(f, id, tf, sec, range) {
     } catch (e) { err = e; }
   }
   throw err;
+}
+/* 證交所官方月日線（STOCK_DAY）：Yahoo 財經 HTTP 429 限流時供台股回測備援使用 */
+async function twDailyBars(f, id, months, nowMs) {
+  const n = Math.max(2, Math.min(12, months || 7));
+  const now = new Date((nowMs || Date.now()) + 8 * 3600e3);
+  const y0 = now.getUTCFullYear(), m0 = now.getUTCMonth() + 1;
+  const map = new Map();
+  for (let k = n - 1; k >= 0; k--) {
+    const d = new Date(Date.UTC(y0, m0 - 1 - k, 1));
+    const ymd = d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + '01';
+    try {
+      const j = await getJson(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=' + ymd + '&stockNo=' + encodeURIComponent(id) + '&response=json', { headers: UA });
+      if (!j || j.stat !== 'OK' || !Array.isArray(j.data)) continue;
+      for (const row of j.data) {
+        const p = String(row[0] || '').trim().split('/'); if (p.length !== 3) continue;
+        const o = num(row[3]), h = num(row[4]), l = num(row[5]), c = num(row[6]), v = (num(row[1]) || 0) / 1000;
+        if (o == null || h == null || l == null || c == null) continue;
+        const t = Date.UTC(+p[0] + 1911, +p[1] - 1, +p[2], 1, 0, 0) / 1000; // 台北 09:00
+        map.set(t, { t, o, h, l, c, v });
+      }
+      if (k > 0) await sleep(600);
+    } catch (e) {}
+  }
+  const bars = Array.from(map.values()).sort((a, b) => a.t - b.t);
+  if (!bars.length) throw new Error('證交所沒有回傳 ' + id + ' 日線資料');
+  return { bars, ref: bars.length > 1 ? bars[bars.length - 2].c : bars[0].o };
 }
 /* 證交所基本市況報導：只有最新一筆報價，沒有歷史 K 線 */
 async function twQuote(f, id) {
@@ -157,28 +201,32 @@ function makeTrader(cfg, S, sec, byId) {
   };
   /* 用一根 K 棒的高低點檢查停損、停利與移動停利；同一根都碰到時保守地先算停損。
      期貨可用點數（unit: 'pts'）、ATR 倍數（unit: 'atr'），其餘用百分比 */
-  const riskBar = (m, s, b, ss) => {
+  const riskBar = (m, s, b, ss, barSec) => {
+    const bSec = barSec || sec;
     const p = posOf(m, s.id); if (!p) { ss.best = null; return; }
     if (ss.best == null) ss.best = p.avg;
     const lv = Core.riskLevels(m, s, p, ss); if (!lv) return;
-    const d = lv.d, q = Math.abs(p.qty), tSec = b.t + sec;
+    const d = lv.d, q = Math.abs(p.qty), tSec = b.t + bSec;
     const stop = lv.stop, take = lv.take, why = lv.stopWhy;
     const hitStop = stop != null && (d > 0 ? b.l <= stop : b.h >= stop), hitTake = take != null && (d > 0 ? b.h >= take : b.l <= take);
-    if (hitStop) { const pr = d > 0 ? Math.min(b.o, stop) : Math.max(b.o, stop); if (order(m, s.id, -d, q, pr, tSec, why) && !/停利/.test(why)) ss.cool = b.t + 5 * sec; }
+    if (hitStop) { const pr = d > 0 ? Math.min(b.o, stop) : Math.max(b.o, stop); if (order(m, s.id, -d, q, pr, tSec, why) && !/停利/.test(why)) ss.cool = b.t + 5 * bSec; }
     else if (hitTake) { const pr = d > 0 ? Math.max(b.o, take) : Math.min(b.o, take); order(m, s.id, -d, q, pr, tSec, lv.takeWhy); }
     else ss.best = d > 0 ? Math.max(ss.best, b.h) : Math.min(ss.best, b.l);
   };
-  /* 處理一根已收盤的 K 棒：風控 → 收盤前平倉 → 訊號 */
-  const stepBar = (m, s, ss, bars, i, ref) => {
+  /* 處理一根已收盤的 K 棒：風控 → 收盤前平倉 → 訊號（若設 trendMa 則只順大趨勢開新倉，不擋出場） */
+  const stepBar = (m, s, ss, bars, i, ref, barSec) => {
+    const bSec = barSec || sec;
     const b = bars[i], id = s.id; S.q[id] = Object.assign(S.q[id] || {}, { last: b.c });
-    const info = m === 'fut' ? futBarInfo(b.t, sec) : null;
+    const info = m === 'fut' ? futBarInfo(b.t, bSec) : null;
     if (info && s.night === false && info.night) return;
-    riskBar(m, s, b, ss);
-    if (info && info.last && (s.flat || s.night === false)) { const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), b.c, b.t + sec, '收盤前平倉'); return; }
+    riskBar(m, s, b, ss, bSec);
+    if (info && info.last && (s.flat || s.night === false)) { const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), b.c, b.t + bSec, '收盤前平倉'); return; }
     if (!S.acct[m].halt && !(ss.cool && b.t < ss.cool)) {
       const sig = Core.signal(bars, i, s, ref); if (!sig) return;
       ss.atrNow = Core.atr(bars, 14, i);
-      actOn(m, s, ss, sig, b.c, b.t + sec, !s.pauseNew && !inNoEntry(s.noEntry, b.t + sec));
+      const tr = Core.trendDir(bars, i, s.trendMa);
+      const trendOk = !tr || (sig === 'buy' ? tr.dir === 'up' : tr.dir === 'dn');
+      actOn(m, s, ss, sig, b.c, b.t + bSec, !s.pauseNew && trendOk && !inNoEntry(s.noEntry, b.t + bSec));
     }
   };
   return { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen };
@@ -204,8 +252,8 @@ async function runOnce(opt) {
   const paused = !!cfg.paused;
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s, paused ? { on: false } : null)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
-  /* Claude 判斷的標的：停損停利用最近一次決定給的點數 */
-  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0 }); } });
+  /* Claude 判斷的標的：有 AI 指定停損點數時優先採用；否則保留 config.json 設定的保底停損作為硬風控 */
+  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; if (+r.sl > 0 || +r.tp > 0 || +r.trail > 0) Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0 }); } });
   S.events = []; S.eventItems = [];
   const T = makeTrader(cfg, S, sec, byId);
   const { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen } = T;
@@ -232,8 +280,11 @@ async function runOnce(opt) {
   };
   for (const s of syms) {
     const m = s.market, id = s.id; const ss = S.sym[id] || (S.sym[id] = {});
+    const symTf = TF[s.tf] ? s.tf : tf, symSec = TF[symTf];
+    if (ss.tf && ss.tf !== symTf) { ss.lastEval = null; }
+    ss.tf = symTf;
     /* 記錄這組策略設定從什麼時候開始實際運作，供「實際與回測對照」使用 */
-    if (s.on) { const o = Object.assign({}, s); delete o.name; delete o.on; const hsh = JSON.stringify(o) + '|' + tf; if (ss.cfgHash !== hsh) { ss.cfgHash = hsh; ss.liveSince = now; } } else ss.cfgHash = null;
+    if (s.on) { const o = Object.assign({}, s); delete o.name; delete o.on; const hsh = JSON.stringify(o) + '|' + symTf; if (ss.cfgHash !== hsh) { ss.cfgHash = hsh; ss.liveSince = now; } } else ss.cfgHash = null;
     try {
       let bars, ref = null, fq = null, sess = null;
       if (m === 'fut') {
@@ -251,7 +302,7 @@ async function runOnce(opt) {
         const code = fq.sid.replace(/-[FM]$/, ''), fresh = [];
         for (const qv of [day, night]) {
           if (!qv || qv.sid.replace(/-[FM]$/, '') !== code) continue;
-          try { fresh.push(futBars(await futChart(f, qv.sid), sec, nowSec)); } catch (e) { if (qv === fq) throw e; }
+          try { fresh.push(futBars(await futChart(f, qv.sid), symSec, nowSec)); } catch (e) { if (qv === fq) throw e; }
         }
         /* 換月：近月合約到期後換成下個月份，兩者有價差。把舊 K 線平移到新合約的價位，避免假跳空觸發訊號 */
         if (ss.code && ss.code !== code && ss.series && ss.series.length) {
@@ -261,16 +312,16 @@ async function runOnce(opt) {
           const delta = diffs.length ? diffs[Math.floor(diffs.length / 2)] : (firstNew ? firstNew.o - oldLast.c : 0);
           const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), oldLast.c, nowSec, '合約到期結算平倉');
           ss.series.forEach(b => { b.o += delta; b.h += delta; b.l += delta; b.c += delta; });
-          ss.roll = { t: Math.round(nowSec), delta, from: ss.code, to: code }; ss.cool = nowSec + sec;
+          ss.roll = { t: Math.round(nowSec), delta, from: ss.code, to: code }; ss.cool = nowSec + symSec;
           ev(FUT[id].name + ' 換月：' + ss.code + ' → ' + code + '，價差 ' + (delta > 0 ? '+' : '') + delta + ' 點，舊 K 線已平移', 'fut');
         }
         ss.code = code;
         bars = mergeBars([ss.series || []].concat(fresh), 600);
         if (!bars.length) throw new Error('期交所沒有 K 線資料');
       }
-      else if (m === 'crypto') { bars = await cryptoBars(f, id, tf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / sec))]; ref = back ? back.o : null; }
+      else if (m === 'crypto') { bars = await cryptoBars(f, id, symTf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / symSec))]; ref = back ? back.o : null; }
       else {
-        let r = null; try { r = await twBars(f, id, tf, sec); } catch (e) { ss.histErr = String((e && e.message) || e); }
+        let r = null; try { r = await twBars(f, id, symTf, symSec); } catch (e) { ss.histErr = String((e && e.message) || e); }
         if (r) { bars = r.bars; ref = r.ref; ss.seed = true; }
         else {
           const qv = await twQuote(f, id); const prev = S.q[id] || {}; const fresh = qv.tl > 0 && now - qv.tl < 20 * 60000, changed = ss.tl !== qv.tl; ss.tl = qv.tl;
@@ -282,23 +333,23 @@ async function runOnce(opt) {
         }
       }
       if (!bars.length) throw new Error('沒有 K 線資料');
-      const closedN = bars.filter(b => b.t + sec <= nowSec).length;
+      const closedN = bars.filter(b => b.t + symSec <= nowSec).length;
       if (closedN) {
         if (ss.lastEval == null || !s.on) ss.lastEval = bars[closedN - 1].t;
         else for (let i = 0; i < closedN; i++) {
           const b = bars[i]; if (b.t <= ss.lastEval) continue;
-          stepBar(m, s, ss, bars, i, ref);
+          stepBar(m, s, ss, bars, i, ref, symSec);
           ss.lastEval = b.t;
         }
       }
       const L = bars[bars.length - 1];
-      S.q[id] = { last: L.c, ref, t: (L.t + sec) * 1000 > now ? now : (L.t + sec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * sec * 1000 + 1500000 };
+      S.q[id] = { last: L.c, ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * symSec * 1000 + 1500000 };
       S.bars[id] = bars.slice(-240).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
       if (m === 'tw') ss.series = bars.slice(-300).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
       if (m === 'fut') {
         ss.series = bars.map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
         ss.contract = fq.contract;
-        S.q[id] = { last: fq.price, ref: fq.ref, t: (L.t + sec) * 1000 > now ? now : (L.t + sec) * 1000, name: FUT[id].name + '（' + fq.contract + '）', live: !!sess && now - L.t * 1000 < sec * 1000 + 20 * 60000 };
+        S.q[id] = { last: fq.price, ref: fq.ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: FUT[id].name + '（' + fq.contract + '）', live: !!sess && now - L.t * 1000 < symSec * 1000 + 20 * 60000 };
       }
     } catch (e) { S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e); }
   }
@@ -403,7 +454,7 @@ async function runOnce(opt) {
   S.updated = now; S.runs = (S.runs || 0) + 1;
   return S;
 }
-module.exports = { runOnce, makeTrader, twBars, getJson, TF, DEF, futBars, FUT, comboLabel, inNoEntry };
+module.exports = { runOnce, makeTrader, twBars, twDailyBars, getJson, TF, DEF, futBars, FUT, comboLabel, inNoEntry };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/state.json';
@@ -435,7 +486,7 @@ if (require.main === module) {
     try {
       const path = require('path'), dir = path.join(path.dirname(out), 'archive'); fs.mkdirSync(dir, { recursive: true });
       const jp = path.join(dir, 'trades.json'); let all = []; try { all = JSON.parse(fs.readFileSync(jp, 'utf8')); } catch (e) {}
-      const key = t => [t.m, t.t, t.id, t.side, t.qty, t.price].join('|'), seen = new Set(all.map(key)); let add = 0;
+      const key = t => [t.m, t.t, t.id, t.side, t.qty, t.price, t.pnl == null ? 'O' : 'C', t.reason || ''].join('|'), seen = new Set(all.map(key)); let add = 0;
       for (const m of ['crypto', 'tw', 'fut']) for (const t of S.acct[m].trades) { const r = { m, t: t.t, id: t.id, name: t.name, side: t.side, qty: t.qty, price: t.price, fee: t.fee, tax: t.tax, pnl: t.pnl, reason: t.reason }; if (!seen.has(key(r))) { seen.add(key(r)); all.push(r); add++; } }
       if (add || !fs.existsSync(path.join(dir, 'trades.csv'))) {
         all.sort((a, b) => a.t - b.t); fs.writeFileSync(jp, JSON.stringify(all));

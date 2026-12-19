@@ -242,11 +242,12 @@ const Core = (function () {
     const pts = m === 'fut' && s.unit === 'pts', byAtr = s.unit === 'atr' && ss && ss.atr > 0;
     const u = pts ? ' 點' : byAtr ? ' 倍波動' : '%';
     const dist = v => (+v > 0 ? (pts ? +v : byAtr ? v * ss.atr : s.unit === 'atr' ? pos.avg * 0.01 * v : pos.avg * v / 100) : null);
-    const slD = dist(s.sl), tpD = dist(s.tp), trD = dist(s.trail);
+    const slD = dist(s.sl), tpD = dist(s.tp), trD = dist(s.trail), actD = dist(s.trailAct);
     let stop = slD != null ? pos.avg - d * slD : null;
     let stopWhy = slD != null ? '停損 ' + s.sl + u : '';
     let isTrail = false;
-    if (trD != null) {
+    const favMove = d * (best - pos.avg);
+    if (trD != null && (actD == null || favMove >= actD)) {
       const ts = best - d * trD;
       if (stop == null || (d > 0 ? ts > stop : ts < stop)) {
         stop = ts;
@@ -257,6 +258,16 @@ const Core = (function () {
     const take = tpD != null ? pos.avg + d * tpD : null;
     const takeWhy = tpD != null ? '停利 ' + s.tp + u : '';
     return { d, best, stop, stopWhy, isTrail, take, takeWhy, unit: u };
+  }
+
+  /* 趨勢濾網：以長週期均線判斷大方向（收盤高於均線偏多、低於均線偏空），避免逆勢開新倉 */
+  function trendDir(bars, i, n) {
+    const p = Math.round(+n || 0);
+    if (!(p > 1) || !bars || i < p - 1 || i >= bars.length) return null;
+    let sum = 0;
+    for (let j = i - p + 1; j <= i; j++) sum += bars[j].c;
+    const ma = sum / p, c = bars[i].c;
+    return { dir: c > ma ? 'up' : c < ma ? 'dn' : 'flat', ma, n: p };
   }
 
   /* 診斷第 i 根 K 棒各指標方向與投票進度（供前端即時訊號進度條顯示） */
@@ -292,18 +303,29 @@ const Core = (function () {
       }
       return null;
     };
+    const tr = trendDir(bars, i, s.trendMa);
+    const trItem = tr ? { key: 'trend', label: '趨勢 MA' + tr.n, dir: tr.dir, detail: tr.dir === 'up' ? '站上均線（僅順勢做多）' : tr.dir === 'dn' ? '跌破均線（順勢偏空）' : '貼近均線' } : null;
+    if (type === 'ai') {
+      const items = ['ma', 'kd', 'rsi'].map(indItem).filter(x => x && x.dir !== 'na');
+      const a14 = atr(bars, 14, i);
+      if (a14 != null) items.push({ key: 'atr', label: 'ATR14', dir: 'flat', detail: '約 ' + r2(a14) });
+      if (trItem) items.push(trItem);
+      return { ready: true, type, up: 0, dn: 0, need: 1, items, summary: '由 Claude 定期綜合判斷（盤面＋新聞）' };
+    }
     if (type === 'combo') {
       const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd'];
       const need = Math.max(1, Math.min(use.length, Math.round(+s.need) || use.length));
       const items = use.map(indItem).filter(Boolean);
       const ready = items.every(x => x.dir !== 'na');
       const up = items.filter(x => x.dir === 'up').length, dn = items.filter(x => x.dir === 'dn').length;
+      if (trItem) items.push(trItem);
       let summary = !ready ? '指標資料累積中' : up >= need ? '偏多達門檻（' + up + '/' + need + ' 票）' : dn >= need ? '偏空達門檻（' + dn + '/' + need + ' 票）' : '觀望中（多 ' + up + ' / 空 ' + dn + '，需 ' + need + ' 票）';
       return { ready, type, up, dn, need, items, summary };
     }
     const it = indItem(type);
     const items = it ? [it] : [];
     const ready = items.length > 0 && items[0].dir !== 'na';
+    if (trItem) items.push(trItem);
     let summary = !ready ? '指標資料累積中' : it.dir === 'up' ? '偏多狀態' : it.dir === 'dn' ? '偏空狀態' : '中性觀望';
     return { ready, type, up: it && it.dir === 'up' ? 1 : 0, dn: it && it.dir === 'dn' ? 1 : 0, need: 1, items, summary };
   }
@@ -311,7 +333,7 @@ const Core = (function () {
   /* 精簡回測模擬（與 engine/backtest.js 相同規則，供看盤頁前端即時試算新參數） */
   function simulatePreview(bars, s0, m, cfg, sec, opt) {
     const FUTM = { TXF: 200, MXF: 50, TMF: 10 };
-    const DEF = { fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false, unit: 'pct', trail: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false };
+    const DEF = { fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false, unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false };
     const s = Object.assign({}, DEF, s0), id = s.id;
     const warm = Math.min(60, Math.max(25, Math.floor(bars.length * 0.2)));
     const a = newAccount(+(cfg.init && cfg.init[m]) || 0);
@@ -374,12 +396,13 @@ const Core = (function () {
             ss.atrNow = atr(win, 14, win.length - 1);
             let qty = a.pos[id] ? a.pos[id].qty : 0; const both = m === 'fut' && s.dir === 'both';
             const canEnter = !s.pauseNew && !inNoEntry(s.noEntry, b.t + sec);
+            const tr = trendDir(win, win.length - 1, s.trendMa);
             if (sig === 'buy') {
               if (qty < 0 && order(1, -qty, b.c, b.t + sec, '回補')) qty = 0;
-              if (qty === 0 && canEnter && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(1, n, b.c, b.t + sec, '買進'); }
+              if (qty === 0 && canEnter && (!tr || tr.dir === 'up') && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(1, n, b.c, b.t + sec, '買進'); }
             } else {
               if (qty > 0 && order(-1, qty, b.c, b.t + sec, '賣出')) qty = 0;
-              if (qty === 0 && both && canEnter && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(-1, n, b.c, b.t + sec, '放空'); }
+              if (qty === 0 && both && canEnter && (!tr || tr.dir === 'dn') && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(-1, n, b.c, b.t + sec, '放空'); }
             }
           }
         }
@@ -400,6 +423,6 @@ const Core = (function () {
       win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, curve };
   }
 
-  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity, fmtPrice, dayKey, inNoEntry, futBarInfo, riskLevels, voteStatus, simulatePreview };
+  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity, fmtPrice, dayKey, inNoEntry, futBarInfo, riskLevels, trendDir, voteStatus, simulatePreview };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
