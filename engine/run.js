@@ -2,12 +2,12 @@
 /* 模擬交易引擎：每次執行抓最新 K 線，補判斷上次執行後收盤的 K 棒，更新 state.json */
 const fs = require('fs');
 const Core = require('./core.js');
-const TF = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400 };
+const TF = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
 const FUT = { TXF: { name: '臺指期', mult: 200 }, MXF: { name: '小型臺指', mult: 50 }, TMF: { name: '微型臺指', mult: 10 } };
-const DEF = { on: false, pauseNew: false, type: 'ma', fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80,
+const DEF = { on: false, pauseNew: false, type: 'ma', fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, donchEn: 20, donchEx: 10,
   buy: { l: 'close', op: 'xup', r: 'ma20', rv: 0 }, sell: { l: 'close', op: 'xdn', r: 'ma20', rv: 0 },
-  pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false,
-  unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '' };
+  pct: 20, riskPct: 0, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false,
+  unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, adxMin: 0, exitMode: 'sig', dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '' };
 const UA = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
 const num = x => { const f = parseFloat(String(x == null ? '' : x).replace(/,/g, '')); return isFinite(f) ? f : null; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -148,7 +148,7 @@ function makeTrader(cfg, S, sec, byId) {
   const ev = (t, m) => { S.events.push(t); S.eventItems.push({ text: t, m: m || 'sys' }); };
   const spec = (m, id) => {
     const s = byId[id] || {};
-    if (m === 'crypto') return { id, market: m, name: id.replace(/USDT$/, '') + '/USDT', mult: 1, short: false };
+    if (m === 'crypto') return { id, market: m, name: id.replace(/USDT$/, '') + '/USDT', mult: 1, short: s.dir === 'both' };
     if (m === 'tw') return { id, market: m, name: (id + ' ' + (s.name || '')).trim(), mult: 1, short: false, etf: /^00/.test(id) };
     return { id, market: m, name: (FUT[id] || {}).name || id, mult: (FUT[id] || { mult: 1 }).mult, short: true, margin: +cfg.margin[id] || 0 };
   };
@@ -173,13 +173,28 @@ function makeTrader(cfg, S, sec, byId) {
     ev((side > 0 ? '買進 ' : '賣出 ') + sp.name + ' ' + t.qty + (m === 'fut' ? ' 口' : '') + ' @ ' + Core.fmtPrice(m, t.price) + '｜' + reason + (t.pnl != null ? '｜損益 ' + (t.pnl > 0 ? '+' : '') + Math.round(t.pnl * 100) / 100 : ''), m);
     return true;
   };
-  const sizeFor = (m, s, p) => {
-    if (m === 'fut') return Math.max(1, Math.floor(+s.lots || 1));
-    const budget = Math.min(equity(m) * (+s.pct || 0) / 100, S.acct[m].cash * 0.995); if (budget <= 0) return 0;
+  /* 下單量計算：支援固定單筆風險比例（riskPct）與回撤達上限一半時自動減半（ddThrottle） */
+  const sizeFor = (m, s, p, ss) => {
+    const a = S.acct[m], eNow = equity(m), sp = spec(m, s.id);
+    const ddLimit = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, ddThrot = cfg.risk && cfg.risk.ddThrottle !== false;
+    const curDd = (a.dd || 0) * 100, scale = ddThrot && ddLimit > 0 && curDd >= ddLimit * 0.5 ? 0.5 : 1;
+    const riskPct = +s.riskPct || 0, atrVal = ss && ss.atrNow > 0 ? ss.atrNow : null;
+    const stopD = +s.sl > 0 ? (m === 'fut' && s.unit === 'pts' ? +s.sl : s.unit === 'atr' && atrVal ? +s.sl * atrVal : p * (+s.sl) / 100) : 0;
+    if (m === 'fut') {
+      let lots = Math.max(1, Math.floor((+s.lots || 1) * scale));
+      if (riskPct > 0 && stopD > 0) lots = Math.max(1, Math.min(lots, Math.floor(eNow * riskPct / 100 * scale / (stopD * sp.mult))));
+      return lots;
+    }
+    let usedNotional = 0;
+    for (const k in a.pos) usedNotional += Math.abs(a.pos[k].qty) * a.pos[k].avg * spec(m, k).mult;
+    const freeCash = Math.max(0, Math.min(a.cash, eNow - usedNotional));
+    let budget = Math.min(eNow * (+s.pct || 0) / 100 * scale, freeCash * 0.995);
+    if (riskPct > 0 && stopD > 0) budget = Math.min(budget, (eNow * riskPct / 100 * scale / stopD) * p);
+    if (budget <= 0) return 0;
     if (m === 'crypto') return Math.floor(budget / p * 1e6) / 1e6;
     const lot = s.odd ? 1 : 1000; return Math.floor(budget / p / lot) * lot;
   };
-  const label = s => (s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', custom: '自訂條件', ai: 'Claude 判斷' }[s.type] || ''));
+  const label = s => (s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, rsi: 'RSI ' + s.rsiN, kd: 'KD', macd: 'MACD', donchian: '海龜通道 ' + (+s.donchEn || 20) + '/' + (+s.donchEx || 10), trend: '嚴進寬出 ' + (+s.fast || 20) + '/' + (+s.slow || 60), custom: '自訂條件', ai: 'Claude 判斷' }[s.type] || ''));
   /* 單日虧損上限、單日進場次數上限：碰到就當天不再進場（已有部位仍照常出場） */
   const canOpen = (m, s, ss, tSec) => {
     const key = dayKey(m, tSec), d = ss.day && ss.day.key === key ? ss.day : { pnl: 0, entries: 0 }; let why = null;
@@ -190,13 +205,14 @@ function makeTrader(cfg, S, sec, byId) {
   };
   const actOn = (m, s, ss, sig, price, tSec, canEnter) => {
     if (canEnter == null) canEnter = true;
-    const id = s.id; let qty = posOf(m, id) ? posOf(m, id).qty : 0; const both = m === 'fut' && s.dir === 'both';
+    const id = s.id; let qty = posOf(m, id) ? posOf(m, id).qty : 0; const both = (m === 'fut' || m === 'crypto') && s.dir === 'both';
+    const sigExit = s.exitMode !== 'risk' && s.type !== 'donchian' && s.type !== 'trend';
     if (sig === 'buy') {
-      if (qty < 0) { if (!order(m, id, 1, -qty, price, tSec, label(s) + ' 回補')) return; qty = 0; }
-      if (qty === 0 && canEnter && canOpen(m, s, ss, tSec)) { const n = sizeFor(m, s, price); if (n > 0) order(m, id, 1, n, price, tSec, label(s) + ' 買進訊號'); else S.errors[id] = '買進訊號：資金不足以買進最小單位'; }
+      if (qty < 0 && sigExit) { if (!order(m, id, 1, -qty, price, tSec, label(s) + ' 回補')) return; qty = 0; }
+      if (qty === 0 && canEnter && canOpen(m, s, ss, tSec)) { const n = sizeFor(m, s, price, ss); if (n > 0) order(m, id, 1, n, price, tSec, label(s) + ' 買進訊號'); else S.errors[id] = '買進訊號：資金不足以買進最小單位'; }
     } else {
-      if (qty > 0) { if (!order(m, id, -1, qty, price, tSec, label(s) + ' 賣出訊號')) return; qty = 0; }
-      if (qty === 0 && both && canEnter && canOpen(m, s, ss, tSec)) order(m, id, -1, sizeFor(m, s, price), price, tSec, label(s) + ' 放空訊號');
+      if (qty > 0 && sigExit) { if (!order(m, id, -1, qty, price, tSec, label(s) + ' 賣出訊號')) return; qty = 0; }
+      if (qty === 0 && both && canEnter && canOpen(m, s, ss, tSec)) { const n = sizeFor(m, s, price, ss); if (n > 0) order(m, id, -1, n, price, tSec, label(s) + ' 放空訊號'); }
     }
   };
   /* 用一根 K 棒的高低點檢查停損、停利與移動停利；同一根都碰到時保守地先算停損。
@@ -213,7 +229,7 @@ function makeTrader(cfg, S, sec, byId) {
     else if (hitTake) { const pr = d > 0 ? Math.max(b.o, take) : Math.min(b.o, take); order(m, s.id, -d, q, pr, tSec, lv.takeWhy); }
     else ss.best = d > 0 ? Math.max(ss.best, b.h) : Math.min(ss.best, b.l);
   };
-  /* 處理一根已收盤的 K 棒：風控 → 收盤前平倉 → 訊號（若設 trendMa 則只順大趨勢開新倉，不擋出場） */
+  /* 處理一根已收盤的 K 棒：風控 → 收盤前平倉 → 非對稱出場 → 訊號（含趨勢濾網與 ADX 強度過濾） */
   const stepBar = (m, s, ss, bars, i, ref, barSec) => {
     const bSec = barSec || sec;
     const b = bars[i], id = s.id; S.q[id] = Object.assign(S.q[id] || {}, { last: b.c });
@@ -222,11 +238,15 @@ function makeTrader(cfg, S, sec, byId) {
     riskBar(m, s, b, ss, bSec);
     if (info && info.last && (s.flat || s.night === false)) { const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), b.c, b.t + bSec, '收盤前平倉'); return; }
     if (!S.acct[m].halt && !(ss.cool && b.t < ss.cool)) {
+      const pCur = posOf(m, id), ex = pCur ? Core.exitSignal(bars, i, s, pCur.qty) : null;
+      if (ex) order(m, id, -Math.sign(pCur.qty), Math.abs(pCur.qty), b.c, b.t + bSec, ex.reason);
       const sig = Core.signal(bars, i, s, ref); if (!sig) return;
       ss.atrNow = Core.atr(bars, 14, i);
       const tr = Core.trendDir(bars, i, s.trendMa);
       const trendOk = !tr || (sig === 'buy' ? tr.dir === 'up' : tr.dir === 'dn');
-      actOn(m, s, ss, sig, b.c, b.t + bSec, !s.pauseNew && trendOk && !inNoEntry(s.noEntry, b.t + bSec));
+      const adxV = +s.adxMin > 0 ? Core.adx(bars, 14)[i] : null;
+      const adxOk = !(+s.adxMin > 0) || (adxV != null && adxV >= +s.adxMin);
+      actOn(m, s, ss, sig, b.c, b.t + bSec, !s.pauseNew && trendOk && adxOk && !inNoEntry(s.noEntry, b.t + bSec));
     }
   };
   return { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen };
@@ -253,7 +273,7 @@ async function runOnce(opt) {
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s, paused ? { on: false } : null)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
   /* Claude 判斷的標的：有 AI 指定停損點數時優先採用；否則保留 config.json 設定的保底停損作為硬風控 */
-  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; if (+r.sl > 0 || +r.tp > 0 || +r.trail > 0) Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0 }); } });
+  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; if (+r.sl > 0 || +r.tp > 0 || +r.trail > 0) Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0, trailAct: +r.trailAct || 0 }); } });
   S.events = []; S.eventItems = [];
   const T = makeTrader(cfg, S, sec, byId);
   const { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen } = T;
@@ -320,6 +340,50 @@ async function runOnce(opt) {
         if (!bars.length) throw new Error('期交所沒有 K 線資料');
       }
       else if (m === 'crypto') { bars = await cryptoBars(f, id, symTf); const back = bars[Math.max(0, bars.length - 1 - Math.round(86400 / symSec))]; ref = back ? back.o : null; }
+      else if (symTf === '1d') {
+        /* 台股原生官方日線模式：以證交所 STOCK_DAY 歷史日線打底，盤中用 mis.twse 即時報價更新當日 K 棒並即時檢查停損停利 */
+        const tpe = new Date(now + 8 * 3600e3), todayKey = tpe.toISOString().slice(0, 10), wd = tpe.getUTCDay(), hm = tpe.getUTCHours() * 60 + tpe.getUTCMinutes();
+        const todayStart = Date.UTC(tpe.getUTCFullYear(), tpe.getUTCMonth(), tpe.getUTCDate(), 1, 0, 0) / 1000; // 台北 09:00
+        const needSeed = !Array.isArray(ss.series) || ss.series.length < 80 || ss.daySeed !== todayKey && (hm >= 840 || !ss.daySeed);
+        if (needSeed) {
+          try {
+            const dr = await twDailyBars(f, id, 7, now);
+            ss.series = mergeBars([ss.series || [], dr.bars], 300);
+            ss.daySeed = todayKey; ss.seed = true;
+          } catch (e) { ss.histErr = String((e && e.message) || e); }
+        }
+        let qv = null; try { qv = await twQuote(f, id); } catch (e) {}
+        bars = (ss.series || []).slice();
+        if (qv && qv.price != null) {
+          const fresh = qv.tl > 0 && now - qv.tl < 20 * 60000;
+          if (s.on && fresh) riskBar(m, s, { t: todayStart - symSec, o: qv.price, h: qv.price, l: qv.price, c: qv.price }, ss, symSec);
+          if (wd >= 1 && wd <= 5 && hm >= 540) {
+            const lastB = bars[bars.length - 1];
+            if (lastB && lastB.t === todayStart) { lastB.h = Math.max(lastB.h, qv.price); lastB.l = Math.min(lastB.l, qv.price); lastB.c = qv.price; }
+            else if (!lastB || todayStart > lastB.t) bars.push({ t: todayStart, o: qv.price, h: qv.price, l: qv.price, c: qv.price, v: 0 });
+          }
+          ref = qv.ref != null ? qv.ref : (bars.length > 1 ? bars[bars.length - 2].c : null);
+        } else {
+          ref = bars.length > 1 ? bars[bars.length - 2].c : null;
+        }
+        if (!bars.length) throw new Error('證交所沒有回傳 ' + id + ' 日線資料');
+        /* 台股 13:30 收盤，台北 13:35 後該交易日日 K 視為已收盤 */
+        const twCloseBar = b => (b.t < todayStart) || (b.t === todayStart && hm >= 815);
+        const closedN = bars.filter(twCloseBar).length;
+        if (closedN) {
+          if (ss.lastEval == null || !s.on) ss.lastEval = bars[closedN - 1].t;
+          else for (let i = 0; i < closedN; i++) {
+            const b = bars[i]; if (b.t <= ss.lastEval) continue;
+            stepBar(m, s, ss, bars, i, ref, symSec);
+            ss.lastEval = b.t;
+          }
+        }
+        const L = bars[bars.length - 1], liveNow = !!(qv && qv.tl > 0 && now - qv.tl < 20 * 60000);
+        S.q[id] = { last: (qv && qv.price != null ? qv.price : L.c), ref, t: (qv && qv.tl) || (L.t + 16200) * 1000, name: spec(m, id).name, live: liveNow };
+        S.bars[id] = bars.slice(-240).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
+        ss.series = bars.slice(-300).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
+        continue;
+      }
       else {
         let r = null; try { r = await twBars(f, id, symTf, symSec); } catch (e) { ss.histErr = String((e && e.message) || e); }
         if (r) { bars = r.bars; ref = r.ref; ss.seed = true; }
@@ -387,21 +451,22 @@ async function runOnce(opt) {
     if (!d.ts || now - d.ts > 30 * 60000) { done('逾時未執行'); ev(name + ' Claude 的判斷超過 30 分鐘沒有被執行，已作廢', m); continue; }
     if (!(qv && qv.last != null && (m === 'crypto' || qv.live))) continue; // 休市或暫時沒有報價：下次再試，超過 30 分鐘作廢
     const p = posOf(m, s.id), qty = p ? p.qty : 0, want = d.action === 'long' ? 1 : d.action === 'short' ? -1 : 0;
+    const mkAiRisk = x => { const r = { sl: +x.sl || 0, tp: +x.tp || 0, trail: +x.trail || 0 }; if (+x.trailAct > 0) r.trailAct = +x.trailAct; return r; };
     if (d.action === 'hold') {
-      if (qty && (+d.sl > 0 || +d.tp > 0 || +d.trail > 0)) ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 };
+      if (qty && (+d.sl > 0 || +d.tp > 0 || +d.trail > 0)) ss.aiRisk = mkAiRisk(d);
       done(qty ? '續抱' : '觀望'); continue;
     }
     if (d.action !== 'long' && d.action !== 'short' && d.action !== 'flat') { done('無效的指令'); continue; }
     if (qty && Math.sign(qty) !== want) { if (!order(m, s.id, -Math.sign(qty), Math.abs(qty), qv.last, nowSec, 'Claude 判斷平倉｜' + why)) continue; }
     if (!want) { done(qty ? '已平倉' : '原本就沒有部位'); continue; }
-    if (qty && Math.sign(qty) === want) { ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 }; done('已有同方向部位，更新停損停利'); continue; }
+    if (qty && Math.sign(qty) === want) { ss.aiRisk = mkAiRisk(d); done('已有同方向部位，更新停損停利'); continue; }
     let block = null;
     if (paused) block = '系統已緊急暫停'; else if (S.acct[m].halt) block = '回撤保護暫停中'; else if (s.pauseNew) block = '已設定暫停新進場';
     else if (inNoEntry(s.noEntry, nowSec)) block = '目前是禁止進場時段'; else if (want < 0 && !(m === 'fut' && s.dir === 'both')) block = '設定為只做多';
     else if (!canOpen(m, s, ss, nowSec)) block = '已達單日上限';
     if (block) { done('未進場：' + block); ev(name + ' Claude 判斷' + (want > 0 ? '做多' : '放空') + '，但' + block + '，沒有進場', m); continue; }
-    ss.aiRisk = { sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0 }; Object.assign(s, { unit: 'pts' }, ss.aiRisk); ss.atrNow = null;
-    const n = sizeFor(m, s, qv.last);
+    ss.aiRisk = mkAiRisk(d); Object.assign(s, { unit: 'pts' }, ss.aiRisk); ss.atrNow = null;
+    const n = sizeFor(m, s, qv.last, ss);
     if (n > 0 && order(m, s.id, want, n, qv.last, nowSec, 'Claude 判斷' + (want > 0 ? '做多' : '放空') + '｜' + why)) done('已進場'); else done('下單失敗');
   }
   if (paused) {

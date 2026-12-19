@@ -6,16 +6,30 @@ const fs = require('fs'), path = require('path'), { execSync } = require('child_
 const root = path.join(__dirname, '..'), argv = process.argv.slice(2), action = argv[0];
 const opt = k => { const i = argv.indexOf('--' + k); return i > 0 ? argv[i + 1] : null; }, die = m => { console.error('錯誤：' + m); process.exit(1); };
 if (!['long', 'short', 'flat', 'hold'].includes(action)) die('第一個參數要是 long、short、flat 或 hold');
-const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry');
+const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, trailAct = +opt('trailAct') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry'), force = argv.includes('--force');
 if (reason.length < 10) die('--reason 請寫清楚判斷理由（至少 10 個字）');
 if ((action === 'long' || action === 'short') && !(sl >= 50 && sl <= 600)) die('進場一定要給停損點數 --sl（50～600 點）');
 if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小');
+if ((action === 'long' || action === 'short') && tp > 0 && tp < sl * 1.2 && !force) die('風險報酬比不足：--tp (' + tp + ') 至少需為 --sl (' + sl + ') 的 1.2 倍（若確定要送請加 --force）');
 const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')), s = (cfg.symbols || []).find(x => x.id === symbol);
 if (!s || s.type !== 'ai') die(symbol + ' 目前不是「由 Claude 判斷」模式，沒有寫入');
 const sh = c => execSync(c, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-let price = null, pos = null; try { sh("git fetch -q origin '+data:refs/remotes/origin/data'"); const S = JSON.parse(sh('git show origin/data:state.json')); price = S.q[symbol] && S.q[symbol].last; const p = S.acct.fut.pos[symbol]; pos = p ? p.qty : 0; } catch (e) {}
+let price = null, pos = null, ddRemNtd = null;
+try {
+  sh("git fetch -q origin '+data:refs/remotes/origin/data'");
+  const S = JSON.parse(sh('git show origin/data:state.json'));
+  price = S.q[symbol] && S.q[symbol].last;
+  const a = S.acct.fut, p = a.pos[symbol]; pos = p ? p.qty : 0;
+  const eq = a.eq && a.eq.length ? a.eq[a.eq.length - 1][1] : a.cash0, peak = a.peak || eq, lim = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0;
+  if (lim > 0 && peak > 0) ddRemNtd = Math.max(0, Math.round(peak * (lim - (peak - eq) / peak * 100) / 100));
+} catch (e) {}
+const mult = { TXF: 200, MXF: 50, TMF: 10 }[symbol] || 10;
+if ((action === 'long' || action === 'short') && ddRemNtd != null && ddRemNtd < 2000 && sl * mult > Math.max(800, ddRemNtd * 0.9) && !force) {
+  die('回撤護欄：帳戶剩餘回撤緩衝僅約 ' + ddRemNtd + ' 元，本次 --sl ' + sl + ' 點（' + (sl * mult) + ' 元）可能直接觸發回撤熔斷；請縮小停損、改用 hold，或明確加 --force');
+}
 const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
 const d = { id, ts, symbol, market: 'fut', action, sl, tp, trail, reason };
+if (trailAct > 0) d.trailAct = trailAct;
 const news = (opt('news') || '').split(/[｜|]/).map(x => x.trim()).filter(Boolean).slice(0, 6);
 console.log(JSON.stringify(Object.assign({ price, pos, news }, d), null, 1));
 if (dry) { console.log('（--dry：沒有寫入）'); process.exit(0); }

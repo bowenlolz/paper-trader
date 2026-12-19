@@ -451,10 +451,10 @@ const MK={overview:'總覽',crypto:'加密貨幣',tw:'台股',fut:'台指期'};
 const MKB={crypto:'幣',tw:'台股',fut:'期貨',sys:'系統'};
 const FUTM={TXF:200,MXF:50,TMF:10};
 const FUTN={TMF:'微型臺指（微台）',MXF:'小型臺指（小台）',TXF:'臺指期（大台）'};
-const TF={'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400};
-const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉'],['combo','綜合（多個指標一起判斷）'],['ai','由 Claude 判斷（盤面＋新聞）']];
+const TF={'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400};
+const TYPES=[['ma','均線交叉'],['kd','KD 交叉'],['rsi','RSI 超買超賣'],['macd','MACD 交叉'],['combo','綜合（多個指標一起判斷）'],['donchian','海龜通道突破（非對稱出場）'],['trend','嚴進寬出（均線結構）'],['ai','由 Claude 判斷（盤面＋新聞）']];
 const INDN={ma:'均線',kd:'KD',rsi:'RSI',macd:'MACD'};
-const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,pct:20,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,trailAct:0,trendMa:0,dayLoss:0,dayTrades:0,flat:false,night:true,noEntry:'',pauseNew:false};
+const DV={type:'ma',fast:5,slow:20,rsiN:14,rsiLo:30,rsiHi:70,kdLo:20,kdHi:80,donchEn:20,donchEx:10,pct:20,riskPct:0,lots:1,sl:2,tp:4,dir:'long',odd:false,unit:'pct',trail:0,trailAct:0,trendMa:0,adxMin:0,exitMode:'sig',dayLoss:0,dayTrades:0,flat:false,night:true,noEntry:'',pauseNew:false};
 
 let S=null,C=null,E=null,cfgDirty=false,BT=null,AR=null,dataBase='',market='fut',sel={},subTab='trade',mkMode='dots';
 let view='own',tvKey='',tvLoad=null,chartTf=null,subInd='auto',evFilter='cur';
@@ -745,16 +745,17 @@ function renderQuickStrat(m, id){
   const el=$('#quickStrat'); if(!el) return;
   const s=syms(m).find(x=>x.id===id)||editSyms(m).find(x=>x.id===id);
   if(!s){ el.innerHTML='<div class="empty">尚未選擇標的</div>'; return; }
-  const tMap={ma:'均線交叉 '+(s.fast||5)+'/'+(s.slow||20),kd:'KD 交叉',rsi:'RSI '+(s.rsiN||14),macd:'MACD 交叉',combo:comboName(s),ai:'由 Claude 判斷（盤面＋新聞）',custom:'自訂條件'};
+  const tMap={ma:'均線交叉 '+(s.fast||5)+'/'+(s.slow||20),kd:'KD 交叉',rsi:'RSI '+(s.rsiN||14),macd:'MACD 交叉',combo:comboName(s),donchian:'海龜通道 '+(s.donchEn||20)+'/'+(s.donchEx||10),trend:'嚴進寬出 MA'+(s.fast||20)+'/'+(s.slow||60),ai:'由 Claude 判斷（盤面＋新聞）',custom:'自訂條件'};
   const symTf=s.tf||(C&&C.tf)||(S&&S.tf)||'1h';
   const u=m==='fut'&&s.unit==='pts'?'點':s.unit==='atr'?'倍 ATR':'%';
   const riskTxt=s.type==='ai'?(s.sl?'Claude 指定（保底 '+s.sl+' '+u+'）':'Claude 指定（無保底）'):'停損 '+(s.sl||0)+u+' / 停利 '+(s.tp||0)+u+(s.trail?' / 移動 '+s.trail+u+(s.trailAct?'（'+s.trailAct+u+'啟動）':''):'');
   const ss=(S&&S.sym&&S.sym[id])||{};
+  const filt=[s.trendMa?'MA'+s.trendMa+' 順勢':'',s.adxMin?'ADX≥'+s.adxMin:'',s.dir==='both'&&(m==='fut'||m==='crypto')?'多空雙向':'',s.riskPct?'單筆風險 '+s.riskPct+'%':''].filter(Boolean).join(' · ');
   el.innerHTML=
     '<div class="qs-row"><span class="muted">標的狀態</span><span><b>'+esc(shortName(m,id))+'</b> '+(s.on?(s.pauseNew?'<span class="tag warn">暫停開新倉</span>':'<span class="tag ok">自動啟用中</span>'):'<span class="tag">已停用</span>')+'</span></div>'+
-    '<div class="qs-row"><span class="muted">策略與週期</span><span class="num">'+esc(tMap[s.type]||s.type)+' · '+esc(symTf)+'</span></div>'+
+    '<div class="qs-row"><span class="muted">策略與週期</span><span class="num">'+esc(tMap[s.type]||s.type)+' · '+esc(symTf==='1d'?'日 K':symTf)+'</span></div>'+
     '<div class="qs-row"><span class="muted">風控規則</span><span class="num">'+esc(riskTxt)+'</span></div>'+
-    (s.trendMa?'<div class="qs-row"><span class="muted">順勢濾網</span><span class="num">MA'+esc(s.trendMa)+' 順勢過濾</span></div>':'')+
+    (filt?'<div class="qs-row"><span class="muted">濾網與倉位</span><span class="num">'+esc(filt)+'</span></div>':'')+
     (s.type==='ai'&&ss.ai?'<div class="qs-row"><span class="muted">最新判斷</span><span>'+dtFmt.format(ss.ai.ts||ss.ai.at)+' · <b>'+esc(ss.ai.result||'')+'</b></span></div>':'');
 }
 
@@ -957,22 +958,33 @@ function renderCfg(){
     h+='<div class="symtop"><label class="switch"><input type="checkbox" data-f="on" id="c'+i+'-on"'+(s.on?' checked':'')+'> '+esc(name)+'</label><button type="button" class="btn sm" data-rm="'+i+'">移除</button></div>';
     if(s.on) h+='<div class="field"><label for="c'+i+'-pauseNew">僅暫停開新倉（保留停損停利）</label><span class="pair"><input type="checkbox" data-f="pauseNew" id="c'+i+'-pauseNew"'+(s.pauseNew?' checked':'')+' style="width:17px;height:17px;accent-color:var(--warn)"></span></div>';
     h+=row(i,'type','策略',pick(i,'type',types,t));
-    if(m==='crypto') h+=row(i,'tf','商品 K 線週期',pick(i,'tf',[['','跟隨全域 ('+((E&&E.tf)||'1h')+')'],['15m','15 分 K'],['30m','30 分 K'],['1h','60 分 K'],['4h','4 小時 K（推薦降頻）']],s.tf||''));
+    if(m==='crypto') h+=row(i,'tf','商品 K 線週期',pick(i,'tf',[['','跟隨全域 ('+((E&&E.tf)||'1h')+')'],['15m','15 分 K'],['30m','30 分 K'],['1h','60 分 K'],['4h','4 小時 K（推薦降頻）'],['1d','日 K']],s.tf||''));
+    if(m==='tw') h+=row(i,'tf','商品 K 線週期',pick(i,'tf',[['1d','證交所官方日 K（推薦，免 Yahoo 限流）'],['','跟隨全域 ('+((E&&E.tf)||'1h')+')']],s.tf||''));
     if(t==='ai'&&!(+v(s,'sl')>0)) h+='<div class="hint dangerbox">提醒：AI 模式建議保留保底硬停損（下方「停損」設 ATR 倍數或點數），避免雲端排程延遲時部位失去保護。</div>';
     if(m==='fut'&&C&&C.margin&&C.init&&(+C.margin[s.id]||0)*Math.max(1,+v(s,'lots'))>(+C.init.fut||0)) h+='<div class="hint warnbox">提醒：此合約 1 口保證金（NT$ '+nf(+C.margin[s.id],0)+'）高於目前期貨本金（NT$ '+nf(+C.init.fut,0)+'），無法開倉。</div>';
     if(t==='combo'){ const use=useOf(s);
       h+='<div class="field"><span>納入的指標</span><span class="pair">'+Object.keys(INDN).map(k=>'<label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-use="'+k+'" id="c'+i+'-use-'+k+'"'+(use.indexOf(k)>=0?' checked':'')+'>'+INDN[k]+'</label>').join('')+'</span></div>';
       h+=row(i,'need','幾個指標同方向才進場',num(i,'need',needOf(s)));
       h+='<div class="hint">各指標各投一票：均線看短長均線、KD 看 K/D、RSI 看 50 軸、MACD 看快慢線。同方向票數剛達門檻進場。</div>'; }
+    if(t==='donchian'){
+      h+=row(i,'donchEn','海龜突破 / 出場通道（根）',num(i,'donchEn',v(s,'donchEn'))+num(i,'donchEx',v(s,'donchEx')));
+      h+='<div class="hint">收盤創近 N 根新高進多、新低進空；出場改看較短通道反破或移動停利，避免盤中雜訊洗出。</div>'; }
+    if(t==='trend'){
+      h+=row(i,'fast','進場短均線 / 結構出場均線（根）',num(i,'fast',v(s,'fast'))+num(i,'slow',v(s,'slow')));
+      h+='<div class="hint">嚴進寬出：多頭排列且站上短均線進場，直到跌破長均線或停損才出場（10 年台指實測 R/DD 達 14.96）。</div>'; }
     if(t==='ma'||(t==='combo'&&useOf(s).indexOf('ma')>=0)) h+=row(i,'fast','短 / 長均線（根）',num(i,'fast',v(s,'fast'))+num(i,'slow',v(s,'slow')));
     if(t==='rsi') h+=row(i,'rsiLo','買進下限 / 賣出上限',num(i,'rsiLo',v(s,'rsiLo'))+num(i,'rsiHi',v(s,'rsiHi')));
     if(t==='kd') h+=row(i,'kdLo','低檔區 / 高檔區',num(i,'kdLo',v(s,'kdLo'))+num(i,'kdHi',v(s,'kdHi')));
-    if(t!=='ai') h+=row(i,'trendMa','大均線順勢濾網（根，0 關閉）',num(i,'trendMa',v(s,'trendMa')));
+    if(t!=='ai'&&t!=='trend') h+=row(i,'trendMa','大均線順勢濾網（根，0 關閉）',num(i,'trendMa',v(s,'trendMa')));
+    if(t!=='ai') h+=row(i,'adxMin','ADX 趨勢強度門檻（0 關閉，建議 20）',num(i,'adxMin',v(s,'adxMin')));
+    if(t!=='ai'&&t!=='donchian'&&t!=='trend') h+=row(i,'exitMode','出場方式',pick(i,'exitMode',[['sig','訊號反轉即出場'],['risk','僅依停損／停利出場']],v(s,'exitMode')));
     if(m==='fut') h+=row(i,'lots','口數 / 方向',num(i,'lots',v(s,'lots'))+pick(i,'dir',[['long','只做多'],['both','多空都做']],v(s,'dir')));
-    else h+=row(i,'pct','每次投入權益 %',num(i,'pct',v(s,'pct'))+(m==='tw'?pick(i,'odd',[['true','零股'],['false','整張']],String(v(s,'odd'))):''));
+    else if(m==='crypto') h+=row(i,'pct','權益上限 % / 方向',num(i,'pct',v(s,'pct'))+pick(i,'dir',[['long','只做多（現貨）'],['both','多空雙向（1x 合約）']],v(s,'dir')));
+    else h+=row(i,'pct','權益上限 % / 單位',num(i,'pct',v(s,'pct'))+pick(i,'odd',[['true','零股'],['false','整張']],String(v(s,'odd'))));
+    h+=row(i,'riskPct','單筆最大風險 %（0 依固定權益%）',num(i,'riskPct',v(s,'riskPct'),0.1));
     const unit=v(s,'unit'), pts=m==='fut'&&unit==='pts', byAtr=unit==='atr';
     const u=pts?'點':byAtr?'倍 ATR':'%', st=pts?1:0.1;
-    if(m==='fut') h+=row(i,'unit','停損停利的單位',pick(i,'unit',[['pts','點數'],['pct','百分比'],['atr','波動倍數 (ATR)']],unit));
+    h+=row(i,'unit','停損停利的單位',pick(i,'unit',m==='fut'?[['pts','點數'],['pct','百分比'],['atr','波動倍數 (ATR)']]:[['pct','百分比'],['atr','波動倍數 (ATR)']],unit));
     h+=row(i,'sl',(t==='ai'?'保底停損 / 停利':'停損 / 停利')+'（'+u+'，0 不設）',num(i,'sl',v(s,'sl'),st)+num(i,'tp',v(s,'tp'),st));
     h+=row(i,'trail','移動停利距離 / 啟動門檻（'+u+'）',num(i,'trail',v(s,'trail'),st)+num(i,'trailAct',v(s,'trailAct'),st));
     if(m==='fut'){
@@ -990,6 +1002,7 @@ function renderCfg(){
 
   box.innerHTML=symTabs+card+add+
     '<div class="field"><label for="r-dd">回撤保護上限 % / 暫停小時</label><span class="pair"><input type="number" min="0" step="0.5" id="r-dd" data-r="maxDrawdownPct" value="'+esc(E.risk.maxDrawdownPct)+'" style="width:72px;text-align:right"><input type="number" min="1" step="1" data-r="cooldownHours" value="'+esc(E.risk.cooldownHours)+'" style="width:72px;text-align:right" aria-label="暫停小時"></span></div>'+
+    '<div class="field"><label for="r-throt">回撤達上限一半時自動將倉位減半</label><span class="pair"><input type="checkbox" id="r-throt" data-rbool="ddThrottle"'+(E.risk.ddThrottle!==false?' checked':'')+' style="width:17px;height:17px;accent-color:var(--accent)"></span></div>'+
     '<div class="savebar">'+
       '<button type="button" class="btn" id="pvBtn" title="用歷史 K 線即時比對線上設定與目前編輯設定">試算回測</button>'+
       '<button type="button" class="btn pri" id="savecfg">儲存設定</button>'+
@@ -1429,8 +1442,8 @@ function drawChart(){
   const baseSec=TF[(ssTf&&TF[ssTf]?ssTf:null)||(s.tf&&TF[s.tf]?s.tf:null)||(S&&S.tf)||(C&&C.tf)||'15m']||900;
   const targetSec=TF[chartTf]||baseSec;
   const bars=aggregateBars(rawBars, targetSec, baseSec);
-  const useMa=(s.type||'ma')==='ma'||s.type==='combo';
-  const fN=useMa?(+s.fast||5):5, sN=useMa?(+s.slow||20):20;
+  const useMa=(s.type||'ma')==='ma'||s.type==='combo'||s.type==='trend';
+  const fN=useMa?(+s.fast||(s.type==='trend'?20:5)):5, sN=useMa?(+s.slow||(s.type==='trend'?60:20)):20;
   const closes=bars.map(b=>b.c), maF=Core.sma(closes,fN), maS=Core.sma(closes,sN);
   const activeInd=resolveSubInd(s);
   const p=S.acct[m].pos[id];
@@ -1722,6 +1735,7 @@ document.addEventListener('change',e=>{
     markDirty(); return;
   }
   if(t.dataset.r){ E.risk[t.dataset.r]=parseFloat(t.value)||0; return markDirty(); }
+  if(t.dataset.rbool){ E.risk[t.dataset.rbool]=t.checked; return markDirty(); }
   if(t.dataset.use){
     const card=t.closest('.sym'), s=card&&E.symbols[+card.dataset.i]; if(!s) return;
     let use=useOf(s).filter(k=>k!==t.dataset.use); if(t.checked) use.push(t.dataset.use);
@@ -1735,10 +1749,12 @@ document.addEventListener('change',e=>{
   const k=t.dataset.f;
   let val=t.type==='checkbox'?t.checked:t.type==='number'?(parseFloat(t.value)||0):t.value;
   if(k==='odd'||k==='flat'||k==='night') val=val==='true';
-  if(['fast','slow','lots','need'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
-  if(k==='trendMa') val=Math.max(0,Math.round(val));
+  if(['fast','slow','lots','need','donchEn','donchEx'].indexOf(k)>=0) val=Math.max(1,Math.round(val));
+  if(k==='trendMa'||k==='adxMin') val=Math.max(0,Math.round(val));
   if(k==='tf'&&!val){ delete s.tf; markDirty(); renderCfg(); return; }
   if(k==='type'&&val==='combo'&&!Array.isArray(s.use)){ s.use=['ma','kd']; s.need=2; }
+  if(k==='type'&&val==='trend'&&(+(s.slow||20)<=20)){ s.fast=20; s.slow=60; }
+  if(k==='type'&&val==='donchian'&&!s.donchEn){ s.donchEn=20; s.donchEx=10; }
   if(k==='unit'&&s.unit!==val){ s.sl=0; s.tp=0; s.trail=0; s.trailAct=0; toast('單位已切換，請重新填停損停利'); }
   s[k]=val; markDirty();
   if(k==='type'||k==='on'||k==='unit'||k==='pauseNew'||k==='tf') renderCfg();

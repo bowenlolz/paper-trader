@@ -371,6 +371,79 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     assert.strictEqual(r.results[0].tf, '1d');
     assert(r.results[0].note && /證交所官方日線/.test(r.results[0].note));
   });
+  await test('新功能：海龜通道（Donchian）、嚴進寬出（trend）、ADX 濾網與非對稱出場', () => {
+    const upBars = Array.from({ length: 90 }, (_, i) => {
+      const c = i < 40 ? 100 : i < 65 ? 100 + (i - 40) * 2 : 150 - (i - 65) * 2.5;
+      return { t: i * 3600, o: c, h: c + 1, l: c - 1, c, v: 10 };
+    });
+    const adxArr = Core.adx(upBars, 14);
+    assert(adxArr[60] > 30, '強單邊趨勢 ADX 應大於 30，實際 ' + adxArr[60]);
+    assert.strictEqual(Core.signal(upBars, 45, { type: 'donchian', donchEn: 20, donchEx: 10 }, null), 'buy', '突破 20 根高點應買進');
+    const exD = Core.exitSignal(upBars, 75, { type: 'donchian', donchEn: 20, donchEx: 10 }, 1);
+    assert(exD && exD.exit, '跌破 10 根低點應觸發海龜出場');
+    assert.strictEqual(Core.signal(upBars, 63, { type: 'trend', fast: 10, slow: 30 }, null), 'buy', '嚴進寬出多頭結構應買進');
+    const exT = Core.exitSignal(upBars, 85, { type: 'trend', fast: 10, slow: 30 }, 1);
+    assert(exT && exT.exit, '跌破長均線應觸發結構出場');
+    const vsD = Core.voteStatus(upBars, 60, { type: 'donchian', donchEn: 20, donchEx: 10, adxMin: 20 });
+    assert(vsD.ready && vsD.items.some(x => x.key === 'adx'), '海龜進度條應含 ADX');
+  });
+  await test('新功能：加密貨幣雙向（1x 做空）、固定單筆風險倉位（riskPct）與回撤減半（ddThrottle）', () => {
+    const cfg = baseCfg();
+    cfg.init.crypto = 10000;
+    cfg.risk = { maxDrawdownPct: 10, cooldownHours: 24, ddThrottle: true };
+    const s = Object.assign({}, DEF, { market: 'crypto', id: 'BTCUSDT', dir: 'both', pct: 50, riskPct: 1, sl: 5, unit: 'pct' });
+    const S = { acct: { crypto: Core.newAccount(10000) }, sym: { BTCUSDT: {} }, q: { BTCUSDT: { last: 50000 } }, errors: {}, events: [] };
+    const T = makeTrader(cfg, S, 14400, { BTCUSDT: s });
+    /* 1% 風險 / 5% 停損 => 應投入 20% 權益 (2000 USDT => 0.04 BTC)，低於 50% 上限 */
+    const q1 = T.sizeFor('crypto', s, 50000, S.sym.BTCUSDT);
+    assert(Math.abs(q1 - 0.04) < 0.0005, 'riskPct 動態倉位應為 ~0.04 BTC，實際 ' + q1);
+    /* 回撤達 6% (>= 10%*0.5) => 倉位自動減半至 ~0.02 BTC */
+    S.acct.crypto.dd = 0.06;
+    const q2 = T.sizeFor('crypto', s, 50000, S.sym.BTCUSDT);
+    assert(Math.abs(q2 - 0.02) < 0.0005, '回撤達上限一半時倉位應減半為 ~0.02 BTC，實際 ' + q2);
+    /* 放空獲利與回補結算 */
+    S.acct.crypto.dd = 0;
+    assert(T.order('crypto', 'BTCUSDT', -1, 0.1, 50000, 1000, '放空測試'), '加密貨幣雙向應可放空');
+    S.q.BTCUSDT.last = 45000;
+    assert(T.equity('crypto') > 10400, '放空下跌後權益應增加，實際 ' + T.equity('crypto'));
+    assert(T.order('crypto', 'BTCUSDT', 1, 0.1, 45000, 2000, '回補測試'), '應可回補');
+    assert(!S.acct.crypto.pos.BTCUSDT && S.acct.crypto.trades[1].pnl > 400, '空單回補應實現獲利');
+  });
+  await test('新功能：台股原生 1d 證交所日線實盤模式（免 Yahoo 429，開盤即有完整日線）', async () => {
+    const c = baseCfg();
+    c.symbols = [{ market: 'tw', id: '0050', name: '元大台灣50', on: true, tf: '1d', type: 'trend', fast: 20, slow: 60, pct: 25, riskPct: 1.2, odd: true, sl: 4, tp: 0, trail: 4, trailAct: 5 }];
+    delete c.paused;
+    const f = async url => {
+      if (url.includes('STOCK_DAY')) {
+        const m = url.match(/date=(\d{4})(\d{2})01/), y = +m[1] - 1911, mo = m[2], data = [];
+        for (let d = 1; d <= 22; d++) {
+          const p = (80 + (+mo) * 0.8 + d * 0.05).toFixed(2);
+          data.push([y + '/' + mo + '/' + String(d).padStart(2, '0'), '5000000', '400000000', p, (+p + 0.5).toFixed(2), (+p - 0.5).toFixed(2), p, '0', '100']);
+        }
+        return { ok: true, status: 200, json: async () => ({ stat: 'OK', data }) };
+      }
+      if (url.includes('mis.twse')) return { ok: true, status: 200, json: async () => ({ msgArray: [{ c: '0050', n: '元大台灣50', z: '91.50', y: '90.80', tlong: String(Date.UTC(2026, 11, 18, 2, 0)) }] }) };
+      return { ok: false, status: 429, json: async () => ({}) };
+    };
+    const now = Date.UTC(2026, 11, 18, 2, 5); // 週五台北 10:05 開盤中
+    const S = await runOnce({ fetch: f, config: c, state: null, now });
+    assert(!S.errors['0050'], '1d 模式不應產生行情錯誤: ' + S.errors['0050']);
+    assert(S.bars['0050'] && S.bars['0050'].length >= 80, '開盤首日即應有完整歷史日線，實際 ' + (S.bars['0050'] || []).length);
+    assert.strictEqual(S.q['0050'].last, 91.5, '最新價應由證交所即時報價更新');
+  });
+  await test('新功能：前端試算與後端回測在海龜＋ADX＋雙向＋riskPct 下完全一致', () => {
+    const bars = Array.from({ length: 320 }, (_, i) => {
+      const c = 50000 + Math.sin(i / 18) * 6000 + (i - 160) * 30;
+      return { t: 1700000000 + i * 14400, o: c - 100, h: c + 350, l: c - 350, c, v: 50 };
+    });
+    const c = baseCfg(); c.init.crypto = 10000; c.risk = { maxDrawdownPct: 10, cooldownHours: 24, ddThrottle: true };
+    const s = Object.assign({}, DEF, { market: 'crypto', id: 'BTCUSDT', type: 'donchian', donchEn: 20, donchEx: 10, dir: 'both', trendMa: 60, adxMin: 18, pct: 25, riskPct: 1.2, unit: 'atr', sl: 2, tp: 0, trail: 2.5, trailAct: 2 });
+    const g = simulate(bars, s, 'crypto', c, 14400);
+    const pv = Core.simulatePreview(bars, s, 'crypto', c, 14400);
+    assert.strictEqual(pv.ret, g.ret, 'ret 不一致 ' + pv.ret + ' vs ' + g.ret);
+    assert.strictEqual(pv.trades, g.trades, 'trades 不一致');
+    assert.strictEqual(pv.maxDD, g.maxDD, 'maxDD 不一致');
+  });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
 })();

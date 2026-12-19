@@ -6,7 +6,7 @@ const path = require('path');
 const { twBars, twDailyBars, getJson, TF, DEF, FUT, makeTrader, comboLabel } = require('./run.js');
 const DAYS = 60, WIN = 300, WARM = 60;
 /* 期貨回測資料：期交所公開的前 30 個交易日每筆成交資料（hist5.json） */
-const LABEL = s => s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, kd: 'KD 交叉', rsi: 'RSI 超買超賣', macd: 'MACD 交叉', custom: '自訂條件', ai: '由 Claude 判斷' }[s.type]);
+const LABEL = s => s.type === 'combo' ? comboLabel(s) : ({ ma: '均線交叉 ' + s.fast + '/' + s.slow, kd: 'KD 交叉', rsi: 'RSI 超買超賣', macd: 'MACD 交叉', donchian: '海龜通道 ' + (+s.donchEn || 20) + '/' + (+s.donchEx || 10), trend: '嚴進寬出 ' + (+s.fast || 20) + '/' + (+s.slow || 60), custom: '自訂條件', ai: '由 Claude 判斷' }[s.type]);
 
 async function cryptoHist(f, id, tf, sec) {
   const need = Math.ceil(DAYS * 86400 / sec); let err;
@@ -37,10 +37,11 @@ function simulate(bars, s0, m, cfg, sec, opt) {
   for (let i = WARM; i < bars.length; i++) {
     const lo = Math.max(0, i - WIN + 1), win = bars.slice(lo, i + 1), bar = bars[i];
     if (a.halt && bar.t >= a.halt.until && !a.pos[id]) { delete a.halt; S.q[id] = Object.assign(S.q[id] || {}, { last: bar.c }); gPeak = T.equity(m); }
-    T.stepBar(m, s, ss, win, win.length - 1, null);
+    T.stepBar(m, s, ss, win, win.length - 1, null, sec);
     const e = T.equity(m); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
     if (opt && opt.noGuard) continue;
     if (e > gPeak) gPeak = e;
+    a.dd = gPeak > 0 ? Math.max(0, (gPeak - e) / gPeak) : 0;
     if (!a.halt && ddLimit > 0 && gPeak > 0 && (gPeak - e) / gPeak * 100 >= ddLimit) { a.halt = { until: bar.t + sec + coolSec }; halts++; }
     if (a.halt && a.pos[id]) T.order(m, id, -Math.sign(a.pos[id].qty), Math.abs(a.pos[id].qty), bar.c, bar.t + sec, '回撤保護平倉');
   }
@@ -76,6 +77,9 @@ async function backtest(opt) {
         if (bars.length < WARM + 50) throw new Error('期貨的歷史 K 線是系統每天自己存下來的，目前只有 ' + bars.length + ' 根，至少要 ' + (WARM + 50) + ' 根（約 2 個交易日）才能回測');
       } else if (s.market === 'crypto') {
         bars = await cryptoHist(f, s.id, symTf, symSec);
+      } else if (symTf === '1d') {
+        bars = (await twDailyBars(f, s.id, 8, out.updated)).bars;
+        note = '使用證交所官方日線（近 8 個月）回測，與實盤 1d 週期一致';
       } else {
         try {
           bars = (await twBars(f, s.id, symTf, symSec, '60d')).bars;
@@ -88,9 +92,9 @@ async function backtest(opt) {
       const nowSec = out.updated / 1000; bars = bars.filter(b => b.t + symSec <= nowSec);
       if (bars.length < WARM + 50) throw new Error('歷史 K 線不足（只有 ' + bars.length + ' 根）');
       const cur = Object.assign({}, DEF, s), rows = [Object.assign(simulate(bars, cur, s.market, cfg, symSec), { current: true })];
-      for (const type of ['ma', 'kd', 'rsi', 'macd']) {
+      for (const type of ['ma', 'kd', 'rsi', 'macd', 'donchian', 'trend']) {
         if (type === cur.type) continue;
-        const alt = Object.assign({}, cur, { type, fast: DEF.fast, slow: DEF.slow, rsiN: DEF.rsiN, rsiLo: DEF.rsiLo, rsiHi: DEF.rsiHi, kdLo: DEF.kdLo, kdHi: DEF.kdHi });
+        const alt = Object.assign({}, cur, { type, fast: type === 'trend' ? 20 : DEF.fast, slow: type === 'trend' ? 60 : DEF.slow, rsiN: DEF.rsiN, rsiLo: DEF.rsiLo, rsiHi: DEF.rsiHi, kdLo: DEF.kdLo, kdHi: DEF.kdHi, donchEn: 20, donchEx: 10 });
         const r = simulate(bars, alt, s.market, cfg, symSec); delete r.curve; rows.push(r);
       }
       /* 策略排行：單一指標與各種綜合組合都跑一遍。資料切成前 2/3 與後 1/3 分別驗證，
@@ -118,7 +122,10 @@ async function backtest(opt) {
         const u = pts ? '點' : cur.unit === 'atr' ? '倍ATR' : '%', mul = x => [0.5, 0.75, 1, 1.25, 1.5].map(k => rd(x * k));
         if (+cur.sl > 0) vary('sl', '停損', mul(+cur.sl), u); if (+cur.tp > 0) vary('tp', '停利', mul(+cur.tp), u); if (+cur.trail > 0) vary('trail', '移動停利', mul(+cur.trail), u);
         if (+cur.dayTrades > 0) vary('dayTrades', '單日進場上限', [cur.dayTrades - 1, cur.dayTrades, cur.dayTrades + 1, cur.dayTrades + 2], '次');
-        if (cur.type === 'ma' || (cur.type === 'combo' && (cur.use || ['ma']).indexOf('ma') >= 0)) {
+        if (cur.type === 'donchian') {
+          vary('donchEn', '突破週期', [10, 15, 20, 25, 30], '根'); vary('donchEx', '出場通道', [5, 10, 15, 20], '根');
+        }
+        if (cur.type === 'ma' || cur.type === 'trend' || (cur.type === 'combo' && (cur.use || ['ma']).indexOf('ma') >= 0)) {
           vary('fast', '短均線', [cur.fast - 2, cur.fast, cur.fast + 3, cur.fast + 5].filter(v => v >= 2 && v < cur.slow), '根'); vary('slow', '長均線', [cur.slow - 5, cur.slow, cur.slow + 10, cur.slow + 20].filter(v => v > cur.fast), '根'); }
         /* 實際與回測對照：從這組設定開始實際運作那一刻起，回測應該做出的交易 vs 引擎實際做的交易 */
         const ss = opt.state && opt.state.sym && opt.state.sym[s.id], since = ss && ss.liveSince;

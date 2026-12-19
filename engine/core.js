@@ -50,6 +50,38 @@ const Core = (function () {
     for (let j = i - n + 1; j <= i; j++) { const b = bars[j], pc = bars[j - 1].c; sum += Math.max(b.h - b.l, Math.abs(b.h - pc), Math.abs(b.l - pc)); }
     return sum / n;
   }
+  /* 平均趨向指標（ADX）：衡量趨勢強度（0–100），數值越高代表趨勢越明確，低於 20 通常為盤整 */
+  function adx(bars, n) {
+    const p = Math.max(2, Math.round(+n || 14)), len = bars.length, o = nulls(len);
+    if (len < p * 2) return o;
+    const tr = new Array(len).fill(0), pdm = new Array(len).fill(0), mdm = new Array(len).fill(0);
+    for (let i = 1; i < len; i++) {
+      const b = bars[i], pb = bars[i - 1];
+      tr[i] = Math.max(b.h - b.l, Math.abs(b.h - pb.c), Math.abs(b.l - pb.c));
+      const up = b.h - pb.h, dn = pb.l - b.l;
+      pdm[i] = up > dn && up > 0 ? up : 0;
+      mdm[i] = dn > up && dn > 0 ? dn : 0;
+    }
+    let atrS = 0, pS = 0, mS = 0;
+    for (let i = 1; i <= p; i++) { atrS += tr[i]; pS += pdm[i]; mS += mdm[i]; }
+    const dx = nulls(len);
+    for (let i = p; i < len; i++) {
+      if (i > p) { atrS = atrS - atrS / p + tr[i]; pS = pS - pS / p + pdm[i]; mS = mS - mS / p + mdm[i]; }
+      if (atrS > 0) {
+        const pdi = 100 * pS / atrS, mdi = 100 * mS / atrS;
+        dx[i] = (pdi + mdi) > 0 ? 100 * Math.abs(pdi - mdi) / (pdi + mdi) : 0;
+      }
+    }
+    let dxSum = 0, dxCnt = 0;
+    for (let i = p; i < p * 2; i++) if (dx[i] != null) { dxSum += dx[i]; dxCnt++; }
+    if (dxCnt === p) {
+      let val = dxSum / p; o[p * 2 - 1] = val;
+      for (let i = p * 2; i < len; i++) {
+        if (dx[i] != null) { val = (val * (p - 1) + dx[i]) / p; o[i] = val; }
+      }
+    }
+    return o;
+  }
   function macd(c) {
     const a = ema(c, 12), b = ema(c, 26);
     const dif = c.map((_, i) => (a[i] != null && b[i] != null ? a[i] - b[i] : null));
@@ -130,10 +162,52 @@ const Core = (function () {
         const v1 = votes(i), v0 = votes(i - 1); if (!v1 || !v0) return null;
         return v1[0] >= need && v0[0] < need ? 'buy' : v1[1] >= need && v0[1] < need ? 'sell' : null;
       }
+      case 'donchian': {
+        /* 海龜通道突破：收盤創過去 donchEn 根新高做多、創過去 donchEn 根新低做空 */
+        const en = Math.max(2, Math.round(+s.donchEn || 20));
+        if (i < en) return null;
+        let hh = -Infinity, ll = Infinity;
+        for (let j = i - en; j < i; j++) { if (bars[j].h > hh) hh = bars[j].h; if (bars[j].l < ll) ll = bars[j].l; }
+        if (bars[i].c > hh) return 'buy';
+        if (bars[i].c < ll) return 'sell';
+        return null;
+      }
+      case 'trend': {
+        /* 嚴進寬出（均線結構）：多頭排列且站上短均線進多，空頭排列且跌破短均線進空（出場由 exitSignal 看跌破長均線） */
+        const fN = Math.max(2, Math.round(+s.fast || 20)), sN = Math.max(fN + 1, Math.round(+s.slow || 60));
+        const f = g('ma' + fN), sl = g('ma' + sN), c = bars[i].c;
+        if (f[i] == null || sl[i] == null) return null;
+        if (c > f[i] && f[i] > sl[i]) return 'buy';
+        if (c < f[i] && f[i] < sl[i]) return 'sell';
+        return null;
+      }
       case 'custom': {
         const b = cond(s.buy), se = cond(s.sell);
         return b && !se ? 'buy' : se && !b ? 'sell' : null;
       }
+    }
+    return null;
+  }
+
+  /* 非對稱出場訊號（專用於海龜通道與嚴進寬出）：回傳 { exit: true, reason } 或 null */
+  function exitSignal(bars, i, s, posQty) {
+    if (!posQty || i < 1 || i >= bars.length) return null;
+    if (s.type === 'donchian') {
+      const ex = Math.max(2, Math.round(+s.donchEx || 10));
+      if (i < ex) return null;
+      let hh = -Infinity, ll = Infinity;
+      for (let j = i - ex; j < i; j++) { if (bars[j].h > hh) hh = bars[j].h; if (bars[j].l < ll) ll = bars[j].l; }
+      if (posQty > 0 && bars[i].c < ll) return { exit: true, reason: '海龜通道跌破 ' + ex + ' 根低點出場' };
+      if (posQty < 0 && bars[i].c > hh) return { exit: true, reason: '海龜通道突破 ' + ex + ' 根高點回補' };
+      return null;
+    }
+    if (s.type === 'trend') {
+      const fN = Math.max(2, Math.round(+s.fast || 20)), sN = Math.max(fN + 1, Math.round(+s.slow || 60));
+      const sl = sma(bars.map(b => b.c), sN)[i];
+      if (sl == null) return null;
+      if (posQty > 0 && bars[i].c < sl) return { exit: true, reason: '跌破結構均線 MA' + sN + ' 出場' };
+      if (posQty < 0 && bars[i].c > sl) return { exit: true, reason: '站上結構均線 MA' + sN + ' 回補' };
+      return null;
     }
     return null;
   }
@@ -173,6 +247,8 @@ const Core = (function () {
       if (openQty > 0 && Math.abs(newQty) * spec.margin > acct.cash) return { ok: false, msg: '保證金不足' };
     } else if (side > 0 && notional + fee > acct.cash + 1e-9) {
       return { ok: false, msg: '現金不足' };
+    } else if (side < 0 && openQty > 0 && openQty * price * spec.mult + fee > acct.cash + 1e-9) {
+      return { ok: false, msg: '保證金不足' };
     }
     let gross = null;
     if (closeQty > 0) gross = (price - p.avg) * closeQty * spec.mult * Math.sign(p.qty);
@@ -305,12 +381,37 @@ const Core = (function () {
     };
     const tr = trendDir(bars, i, s.trendMa);
     const trItem = tr ? { key: 'trend', label: '趨勢 MA' + tr.n, dir: tr.dir, detail: tr.dir === 'up' ? '站上均線（僅順勢做多）' : tr.dir === 'dn' ? '跌破均線（順勢偏空）' : '貼近均線' } : null;
+    const adxMin = +s.adxMin || 0;
+    const adxArr = adxMin > 0 || type === 'ai' ? adx(bars, 14) : null;
+    const adxVal = adxArr ? adxArr[i] : null;
+    const adxItem = adxMin > 0 ? { key: 'adx', label: 'ADX14', dir: adxVal == null ? 'na' : adxVal >= adxMin ? 'up' : 'flat', detail: adxVal == null ? '資料累積中' : r2(adxVal) + (adxVal >= adxMin ? ' ≥ ' + adxMin + '（趨勢達標）' : ' < ' + adxMin + '（盤整過濾）') } : null;
     if (type === 'ai') {
       const items = ['ma', 'kd', 'rsi'].map(indItem).filter(x => x && x.dir !== 'na');
       const a14 = atr(bars, 14, i);
       if (a14 != null) items.push({ key: 'atr', label: 'ATR14', dir: 'flat', detail: '約 ' + r2(a14) });
+      if (adxVal != null) items.push({ key: 'adx', label: 'ADX14', dir: adxVal >= 20 ? 'up' : 'flat', detail: r2(adxVal) + (adxVal >= 25 ? '（強趨勢）' : adxVal >= 20 ? '（有趨勢）' : '（盤整）') });
       if (trItem) items.push(trItem);
       return { ready: true, type, up: 0, dn: 0, need: 1, items, summary: '由 Claude 定期綜合判斷（盤面＋新聞）' };
+    }
+    if (type === 'donchian') {
+      const en = Math.max(2, Math.round(+s.donchEn || 20)), ex = Math.max(2, Math.round(+s.donchEx || 10));
+      if (i < en) return { ready: false, type, up: 0, dn: 0, need: 1, items: [{ key: 'donchian', label: '海龜通道', dir: 'na', detail: '資料累積中（需 ' + en + ' 根）' }], summary: '通道資料累積中' };
+      let hh = -Infinity, ll = Infinity;
+      for (let j = i - en; j < i; j++) { if (bars[j].h > hh) hh = bars[j].h; if (bars[j].l < ll) ll = bars[j].l; }
+      const c = bars[i].c, dir = c > hh ? 'up' : c < ll ? 'dn' : 'flat';
+      const items = [{ key: 'donchian', label: '海龜 ' + en + '/' + ex, dir, detail: '上軌 ' + r2(hh) + ' / 下軌 ' + r2(ll) }];
+      if (trItem) items.push(trItem);
+      if (adxItem) items.push(adxItem);
+      return { ready: true, type, up: dir === 'up' ? 1 : 0, dn: dir === 'dn' ? 1 : 0, need: 1, items, summary: dir === 'up' ? '突破上軌偏多' : dir === 'dn' ? '跌破下軌偏空' : '通道內觀望' };
+    }
+    if (type === 'trend') {
+      const fN = Math.max(2, Math.round(+s.fast || 20)), sN = Math.max(fN + 1, Math.round(+s.slow || 60));
+      const a = g('ma' + fN)[i], b = g('ma' + sN)[i], c = bars[i].c;
+      if (a == null || b == null) return { ready: false, type, up: 0, dn: 0, need: 1, items: [{ key: 'trend', label: '嚴進寬出', dir: 'na', detail: '資料累積中（需 ' + sN + ' 根）' }], summary: '指標資料累積中' };
+      const dir = c > a && a > b ? 'up' : c < a && a < b ? 'dn' : 'flat';
+      const items = [{ key: 'trend', label: '嚴進寬出 ' + fN + '/' + sN, dir, detail: '收 ' + r2(c) + ' · MA' + fN + ' ' + r2(a) + ' · MA' + sN + ' ' + r2(b) }];
+      if (adxItem) items.push(adxItem);
+      return { ready: true, type, up: dir === 'up' ? 1 : 0, dn: dir === 'dn' ? 1 : 0, need: 1, items, summary: dir === 'up' ? '多頭結構（站上 MA' + fN + '）' : dir === 'dn' ? '空頭結構（跌破 MA' + fN + '）' : '結構整理中' };
     }
     if (type === 'combo') {
       const use = Array.isArray(s.use) && s.use.length ? s.use : ['ma', 'kd', 'rsi', 'macd'];
@@ -319,6 +420,7 @@ const Core = (function () {
       const ready = items.every(x => x.dir !== 'na');
       const up = items.filter(x => x.dir === 'up').length, dn = items.filter(x => x.dir === 'dn').length;
       if (trItem) items.push(trItem);
+      if (adxItem) items.push(adxItem);
       let summary = !ready ? '指標資料累積中' : up >= need ? '偏多達門檻（' + up + '/' + need + ' 票）' : dn >= need ? '偏空達門檻（' + dn + '/' + need + ' 票）' : '觀望中（多 ' + up + ' / 空 ' + dn + '，需 ' + need + ' 票）';
       return { ready, type, up, dn, need, items, summary };
     }
@@ -326,6 +428,7 @@ const Core = (function () {
     const items = it ? [it] : [];
     const ready = items.length > 0 && items[0].dir !== 'na';
     if (trItem) items.push(trItem);
+    if (adxItem) items.push(adxItem);
     let summary = !ready ? '指標資料累積中' : it.dir === 'up' ? '偏多狀態' : it.dir === 'dn' ? '偏空狀態' : '中性觀望';
     return { ready, type, up: it && it.dir === 'up' ? 1 : 0, dn: it && it.dir === 'dn' ? 1 : 0, need: 1, items, summary };
   }
@@ -333,15 +436,18 @@ const Core = (function () {
   /* 精簡回測模擬（與 engine/backtest.js 相同規則，供看盤頁前端即時試算新參數） */
   function simulatePreview(bars, s0, m, cfg, sec, opt) {
     const FUTM = { TXF: 200, MXF: 50, TMF: 10 };
-    const DEF = { fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, pct: 20, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false, unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false };
+    const DEF = { fast: 5, slow: 20, rsiN: 14, rsiLo: 30, rsiHi: 70, kdLo: 20, kdHi: 80, donchEn: 20, donchEx: 10, pct: 20, riskPct: 0, lots: 1, sl: 2, tp: 4, dir: 'long', odd: false, unit: 'pct', trail: 0, trailAct: 0, trendMa: 0, adxMin: 0, exitMode: 'sig', dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false };
     const s = Object.assign({}, DEF, s0), id = s.id;
     const warm = Math.min(60, Math.max(25, Math.floor(bars.length * 0.2)));
     const a = newAccount(+(cfg.init && cfg.init[m]) || 0);
-    const sp = m === 'crypto' ? { id, market: m, name: id, mult: 1, short: false }
+    const sp = m === 'crypto' ? { id, market: m, name: id, mult: 1, short: s.dir === 'both' }
       : m === 'tw' ? { id, market: m, name: id, mult: 1, short: false, etf: /^00/.test(id) }
       : { id, market: m, name: id, mult: FUTM[id] || 1, short: true, margin: +(cfg.margin && cfg.margin[id]) || 0 };
     const ss = {}; let lastPx = null;
     const eqOf = () => equity(a, m, () => lastPx, () => sp);
+    const ddLimit = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, coolSec = Math.max(1, +(cfg.risk && cfg.risk.cooldownHours) || 24) * 3600;
+    const ddThrot = cfg.risk && cfg.risk.ddThrottle !== false;
+    let peak = a.cash0, maxDD = 0, gPeak = a.cash0, halts = 0; const eq = [];
     const order = (side, qty, price, tSec, reason) => {
       let fill = m === 'fut' && cfg.slipPts != null ? price + side * (+cfg.slipPts || 0) : price * (1 + side * (+cfg.slipBps || 0) / 10000);
       if (m === 'fut') fill = side > 0 ? Math.ceil(fill) : Math.floor(fill);
@@ -358,8 +464,21 @@ const Core = (function () {
       return true;
     };
     const sizeFor = p => {
-      if (m === 'fut') return Math.max(1, Math.floor(+s.lots || 1));
-      const budget = Math.min(eqOf() * (+s.pct || 0) / 100, a.cash * 0.995); if (budget <= 0) return 0;
+      const eNow = eqOf(), curDd = (a.dd || 0) * 100;
+      const scale = ddThrot && ddLimit > 0 && curDd >= ddLimit * 0.5 ? 0.5 : 1;
+      const riskPct = +s.riskPct || 0;
+      const stopD = +s.sl > 0 ? (m === 'fut' && s.unit === 'pts' ? +s.sl : s.unit === 'atr' && ss.atrNow > 0 ? +s.sl * ss.atrNow : p * (+s.sl) / 100) : 0;
+      if (m === 'fut') {
+        let lots = Math.max(1, Math.floor((+s.lots || 1) * scale));
+        if (riskPct > 0 && stopD > 0) lots = Math.max(1, Math.min(lots, Math.floor(eNow * riskPct / 100 * scale / (stopD * sp.mult))));
+        return lots;
+      }
+      let usedNotional = 0;
+      for (const k in a.pos) usedNotional += Math.abs(a.pos[k].qty) * a.pos[k].avg * sp.mult;
+      const freeCash = Math.max(0, Math.min(a.cash, eNow - usedNotional));
+      let budget = Math.min(eNow * (+s.pct || 0) / 100 * scale, freeCash * 0.995);
+      if (riskPct > 0 && stopD > 0) budget = Math.min(budget, (eNow * riskPct / 100 * scale / stopD) * p);
+      if (budget <= 0) return 0;
       if (m === 'crypto') return Math.floor(budget / p * 1e6) / 1e6;
       const lot = s.odd ? 1 : 1000; return Math.floor(budget / p / lot) * lot;
     };
@@ -369,8 +488,6 @@ const Core = (function () {
       if (+s.dayTrades > 0 && d.entries >= s.dayTrades) return false;
       return true;
     };
-    let peak = a.cash0, maxDD = 0, gPeak = a.cash0, halts = 0; const eq = [];
-    const ddLimit = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0, coolSec = Math.max(1, +(cfg.risk && cfg.risk.cooldownHours) || 24) * 3600;
     const winN = 300;
     for (let i = warm; i < bars.length; i++) {
       const lo = Math.max(0, i - winN + 1), win = bars.slice(lo, i + 1), b = bars[i];
@@ -391,17 +508,22 @@ const Core = (function () {
         if (info && info.last && (s.flat || s.night === false)) {
           const p2 = a.pos[id]; if (p2) order(-Math.sign(p2.qty), Math.abs(p2.qty), b.c, b.t + sec, '收盤前平倉');
         } else if (!a.halt && !(ss.cool && b.t < ss.cool)) {
+          const p3 = a.pos[id], ex = p3 ? exitSignal(win, win.length - 1, s, p3.qty) : null;
+          if (ex) order(-Math.sign(p3.qty), Math.abs(p3.qty), b.c, b.t + sec, ex.reason);
           const sig = signal(win, win.length - 1, s, null);
           if (sig) {
             ss.atrNow = atr(win, 14, win.length - 1);
-            let qty = a.pos[id] ? a.pos[id].qty : 0; const both = m === 'fut' && s.dir === 'both';
-            const canEnter = !s.pauseNew && !inNoEntry(s.noEntry, b.t + sec);
+            let qty = a.pos[id] ? a.pos[id].qty : 0; const both = (m === 'fut' || m === 'crypto') && s.dir === 'both';
+            const adxV = +s.adxMin > 0 ? adx(win, 14)[win.length - 1] : null;
+            const adxOk = !(+s.adxMin > 0) || (adxV != null && adxV >= +s.adxMin);
+            const canEnter = !s.pauseNew && adxOk && !inNoEntry(s.noEntry, b.t + sec);
             const tr = trendDir(win, win.length - 1, s.trendMa);
+            const sigExit = s.exitMode !== 'risk' && s.type !== 'donchian' && s.type !== 'trend';
             if (sig === 'buy') {
-              if (qty < 0 && order(1, -qty, b.c, b.t + sec, '回補')) qty = 0;
+              if (qty < 0 && sigExit && order(1, -qty, b.c, b.t + sec, '回補')) qty = 0;
               if (qty === 0 && canEnter && (!tr || tr.dir === 'up') && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(1, n, b.c, b.t + sec, '買進'); }
             } else {
-              if (qty > 0 && order(-1, qty, b.c, b.t + sec, '賣出')) qty = 0;
+              if (qty > 0 && sigExit && order(-1, qty, b.c, b.t + sec, '賣出')) qty = 0;
               if (qty === 0 && both && canEnter && (!tr || tr.dir === 'dn') && canOpen(b.t + sec)) { const n = sizeFor(b.c); if (n > 0) order(-1, n, b.c, b.t + sec, '放空'); }
             }
           }
@@ -410,6 +532,7 @@ const Core = (function () {
       const e = eqOf(); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
       if (opt && opt.noGuard) continue;
       if (e > gPeak) gPeak = e;
+      a.dd = gPeak > 0 ? Math.max(0, (gPeak - e) / gPeak) : 0;
       if (!a.halt && ddLimit > 0 && gPeak > 0 && (gPeak - e) / gPeak * 100 >= ddLimit) { a.halt = { until: b.t + sec + coolSec }; halts++; }
       if (a.halt && a.pos[id]) order(-Math.sign(a.pos[id].qty), Math.abs(a.pos[id].qty), b.c, b.t + sec, '回撤保護');
     }
@@ -423,6 +546,6 @@ const Core = (function () {
       win: closed.length ? Math.round(wins.length / closed.length * 100) : null, pf: loss > 0 ? r2(gain / loss) : null, fees: Math.round(a.fees), halts, curve };
   }
 
-  return { sma, ema, rsi, kd, macd, atr, indicators, signal, newAccount, costs, execute, equity, fmtPrice, dayKey, inNoEntry, futBarInfo, riskLevels, trendDir, voteStatus, simulatePreview };
+  return { sma, ema, rsi, kd, macd, atr, adx, indicators, signal, exitSignal, newAccount, costs, execute, equity, fmtPrice, dayKey, inNoEntry, futBarInfo, riskLevels, trendDir, voteStatus, simulatePreview };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
