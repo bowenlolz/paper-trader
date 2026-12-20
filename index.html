@@ -1262,6 +1262,21 @@ function renderAI(){
       '<div style="margin-top:6px;white-space:normal;line-height:1.6">'+esc(a.reason||'')+'</div></div>'; }).join('')+
     '<div class="hint">每次判斷的完整紀錄（含參考的新聞）存在 GitHub 的 ai/journal.jsonl。停損停利由引擎每根 K 線檢查；收盤前平倉、單日上限、禁入時段與回撤保護照常生效。這種做法沒辦法回測，好壞只能看之後累積的實際紀錄。</div>';
 }
+/* Claude 判斷規則的十年回測：價格規則加上法人籌碼的四種版本，各分多空都做與只做多 */
+function rulesHtml(R,dd,pc){
+  if(!R||!R.variants) return '';
+  const nm=x=>x>0?'做多':x<0?'放空':'空手', ch=R.chips||{}, off=R.variants.find(v=>v.official), money=v=>(v>0?'+':'')+nf(v,0);
+  let live='';
+  if(off&&off.sincePnl!=null&&S&&S.acct&&S.acct.fut){ const since=((C&&C.aiSince)||0), mine=S.acct.fut.trades.filter(t=>t.id==='TMF'&&t.pnl!=null&&t.t>=since).reduce((x,t)=>x+t.pnl,0);
+    live='<div style="margin:8px 0;font-size:13px">改由 Claude 判斷以來（'+dd(R.since)+' 起）：完全照規則 <b class="'+cls(off.sincePnl)+'">'+money(off.sincePnl)+'</b> 元・Claude 實際已實現 <b class="'+cls(mine)+'">'+money(Math.round(mine))+'</b> 元</div>'; }
+  return '<div style="margin:16px 0 4px;font-size:13px"><b>Claude 判斷規則的回測</b> <span class="muted">把可以寫成規則的部分（大方向、短線轉強、法人籌碼、停損）用同一份十年資料回測；新聞判斷無法回測</span></div>'+
+    (R.now?'<div style="margin:6px 0;font-size:13px;white-space:normal">'+esc(R.now.text)+'（截至 '+dd(R.now.date)+'）<div class="muted" style="margin-top:4px;line-height:1.7">'+R.now.why.map(esc).join('<br>')+'</div></div>':'')+live+
+    '<div class="tablebox sticky-col"><table><thead><tr><th>規則版本</th><th>方向</th><th>帳戶報酬</th><th>最大回撤</th><th>前 2/3</th><th>後 1/3</th><th>平倉次數</th><th>勝率</th><th>放空損益</th><th>賺錢年數</th></tr></thead><tbody>'+
+    '<tr><td class="muted">買進抱著不動（對照）</td><td>只做多</td>'+pc(R.bench.ret)+pc(R.bench.maxDD,true)+'<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>'+
+    R.variants.map(v=>'<tr><td style="white-space:normal">'+esc(v.name)+(v.official?' <span class="tag on">實盤對照用</span>':'')+'</td><td>'+(v.dir==='both'?'多空都做':'只做多')+'</td>'+pc(v.ret)+pc(v.maxDD,true)+pc(v.is)+pc(v.oos)+'<td class="num">'+v.trades+'</td><td class="num">'+(v.win==null?'—':v.win+'%')+'</td><td class="num '+cls(v.dir==='both'?v.short:0)+'">'+(v.dir==='both'?money(v.short):'—')+'</td><td class="num">'+v.posY+' / '+v.nY+'</td></tr>').join('')+
+    '</tbody></table></div>'+
+    '<div class="hint">規則：收盤在 20 日均線之上且 20 日均線高於 60 日均線才做多（相反才放空）；進場要收盤站上 5 日均線且 KD 的 K 在 D 之上；出場是收盤跌破 20 日均線或碰到 2 倍波動的停損。籌碼確認為外資臺股期貨淨未平倉近 3 日沒有反向增加、Put/Call 未平倉比不低於 20 日平均。法人期貨資料涵蓋 '+nf(ch.instDays||0,0)+' / '+nf(ch.days||0,0)+' 個交易日'+(ch.partial?'（還在回補中）':'')+'，沒有資料的日子該項不列入判斷。「實盤對照用」是事先指定的版本，不是挑回測最好的。</div>';
+}
 let DY=null;
 /* 日線十年回測：期交所官方日線、132 種指標組合，與「買進抱著不動」對照 */
 function renderDaily(){
@@ -1295,6 +1310,7 @@ function renderDaily(){
     '<div class="tablebox sticky-col"><table><thead><tr><th>做法</th>'+ys.map(y=>'<th>'+y+'</th>').join('')+'</tr></thead><tbody>'+
     yrows.map(o=>'<tr><td style="white-space:normal">'+esc(o.label)+'</td>'+ys.map(y=>'<td class="num '+cls(o.years[y]||0)+'">'+(o.years[y]==null?'—':money(o.years[y]))+'</td>').join('')+'</tr>').join('')+
     '</tbody></table></div>'+
+    rulesHtml(DY.rules,dd,pc)+
     '<div class="hint">停損的「倍波動」是進場當時 14 天平均波動（ATR）的倍數。全程固定 1 口，指數越高每點影響的金額占本金比例越大，所以近幾年的損益占比較重。微型臺指 2024 年才上市，這裡用臺指期的點數換算。這是研究用的回測，目前自動操盤仍照上方設定的週期運作。</div>';
 }
 function renderBT(){

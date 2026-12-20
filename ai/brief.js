@@ -54,6 +54,9 @@ if (isFut && HD && HD.fut) {
   console.log('【關鍵支撐壓力位】前日高 ' + n0(lastD.h) + ' / 低 ' + n0(lastD.l) + ' / 收 ' + n0(lastD.c) + '｜5日區間 ' + n0(Math.min.apply(null, d5.map(b => b.l))) + '–' + n0(Math.max.apply(null, d5.map(b => b.h))) + '｜20日海龜區間 ' + n0(Math.min.apply(null, d20.map(b => b.l))) + '–' + n0(Math.max.apply(null, d20.map(b => b.h))));
   console.log('\n日 K（日盤，連續月）：20 日均', m20, '、60 日均', m60, '｜最近 12 天（日期 開 高 低 收）'); db.slice(-12).forEach(b => console.log(b.d, b.o, b.h, b.l, b.c));
 }
+/* 可回測的規則現在怎麼說（只有台指期有；規則用日 K 與法人籌碼，新聞不在內） */
+let RULE = null; if (isFut && HD && HD.fut) { try { RULE = require('../engine/rules.js').verdict(HD, show('histC.json'), cfg); } catch (e) {} }
+if (RULE) { console.log('\n【規則判定】（截至 ' + RULE.date + ' 日 K 收盤；籌碼資料到 ' + (RULE.chipsTo || '無') + '）' + RULE.text); RULE.why.forEach(x => console.log('・' + x)); console.log('・' + RULE.stopNote + '。你的決定若和規則的目標部位方向相反，或規則是空手而你要進場，送出時必須加 --deviate "偏離原因"'); }
 if (mk !== 'crypto') { const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
 const tr = a.trades.filter(t => t.id === id).slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
 try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id).slice(-6); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}

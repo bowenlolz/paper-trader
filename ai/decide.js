@@ -32,9 +32,14 @@ if (isFut && entry && ddRemNtd != null && ddRemNtd < 2000 && sl * mult > Math.ma
 }
 /* 台股與加密貨幣：這筆單停損時大約會賠多少（部位約占帳戶 pct%），超過剩餘回撤緩衝就擋下來 */
 if (!isFut && entry && ddRemNtd != null && eqNow != null && !force) { const est = eqNow * (+s.pct || 20) / 100 * sl / 100; if (est > ddRemNtd * 0.9) die('回撤護欄：這筆單停損約賠 ' + Math.round(est) + '，超過帳戶剩餘回撤緩衝 ' + ddRemNtd + '；請縮小停損或改用 hold'); }
+/* 對照可回測的規則（目前只有台指期）：方向和規則不同就要寫明偏離原因，之後才能比較「照規則」和「實際判斷」哪個好 */
+let rule = null; const deviate = String(opt('deviate') || '').trim();
+if (isFut) { try { const HD = JSON.parse(sh('git show origin/data:histD.json')); let HC = null; try { HC = JSON.parse(sh('git show origin/data:histC.json')); } catch (e) {} const v = require('../engine/rules.js').verdict(HD, HC, cfg); if (v) rule = { date: v.date, target: v.target, signal: v.signal }; } catch (e) {} }
+if (rule && entry) { const want = action === 'long' ? 1 : -1; if (want !== rule.target && deviate.length < 10) die('這次' + (want > 0 ? '做多' : '放空') + '和規則的目標部位（' + (rule.target > 0 ? '做多' : rule.target < 0 ? '放空' : '空手') + '）不同。若確定要做，請加 --deviate "偏離規則的原因"（至少 10 個字）；否則改送 hold'); }
 const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
 const d = { id, ts, symbol, market: mk, action, sl, tp, trail, unit: isFut ? 'pts' : 'pct', reason };
 if (trailAct > 0) d.trailAct = trailAct;
+if (rule) { d.rule = rule; if (deviate) d.deviate = deviate; }
 const news = (opt('news') || '').split(/[｜|]/).map(x => x.trim()).filter(Boolean).slice(0, 6);
 console.log(JSON.stringify(Object.assign({ price, pos, news }, d), null, 1));
 if (dry) { console.log('（--dry：沒有寫入）'); process.exit(0); }

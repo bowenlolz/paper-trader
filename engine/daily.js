@@ -126,28 +126,33 @@ function candidates() {
 }
 const r2 = x => Math.round(x * 100) / 100;
 
-function simulate(bars, s0, id, cfg) {
+/* opt.sigFn(bars, i, 目前方向) 可以換成自訂的訊號（回傳 'buy'、'sell'、'exit' 或 null）；opt.since（YYYYMMDD）會另外算出那天之後的損益 */
+function simulate(bars, s0, id, cfg, opt) {
+  opt = opt || {};
   const m = 'fut', s = Object.assign({}, DEF, s0, { id, market: m, on: true, dayLoss: 0, dayTrades: 0, flat: false, night: true, noEntry: '', pauseNew: false });
   const S = { acct: {}, sym: {}, q: {}, errors: {}, events: [] }; S.acct[m] = Core.newAccount(+cfg.init.fut || 0);
   const byId = {}; byId[id] = s; const T = makeTrader(cfg, S, DAY, byId), a = S.acct[m], ss = S.sym[id] = {}, sp = T.spec(m, id);
   const seen = new Set(), st = { n: 0, wins: 0, gain: 0, loss: 0, long: 0, short: 0 };
   const collect = () => { for (let k = a.trades.length - 1; k >= 0; k--) { const t = a.trades[k]; if (seen.has(t)) break; seen.add(t); if (t.pnl == null) continue;
     st.n++; if (t.pnl > 0) { st.wins++; st.gain += t.pnl; } else st.loss -= t.pnl; if (t.side < 0) st.long += t.pnl; else st.short += t.pnl; } };
-  let peak = a.cash0, maxDD = 0, pend = null, pendAtr = null; const eq = [], years = {}; let yPrev = a.cash0, yCur = null;
+  let peak = a.cash0, maxDD = 0, pend = null, pendAtr = null, sinceEq = null; const eq = [], years = {}; let yPrev = a.cash0, yCur = null;
   for (let i = WARM; i < bars.length; i++) {
     const b = bars[i], win = bars.slice(Math.max(0, i - WIN + 1), i + 1), L = win.length - 1;
     /* 換月：持有部位要平掉舊合約、買進新合約，多付一次來回的成本 */
     if (b.roll && T.posOf(m, id)) { const q = Math.abs(T.posOf(m, id).qty); let c = 0; for (const side of [1, -1]) { const k = Core.costs(sp, side, b.o, q, cfg.fees); c += k.fee + k.tax + (+cfg.slipPts || 0) * sp.mult * q; } a.cash -= c; a.fees += c; }
-    if (pend) { ss.atrNow = pendAtr; S.q[id] = { last: b.o }; T.actOn(m, s, ss, pend, b.o, b.t + OPEN, true); pend = null; collect(); }
+    if (pend) { ss.atrNow = pendAtr; S.q[id] = { last: b.o }; const p0 = T.posOf(m, id);
+      if (pend === 'exit') { if (p0) T.order(m, id, -Math.sign(p0.qty), Math.abs(p0.qty), b.o, b.t + OPEN, '規則出場'); } else T.actOn(m, s, ss, pend, b.o, b.t + OPEN, true);
+      pend = null; collect(); }
     T.riskBar(m, s, b, ss); collect();
     S.q[id] = { last: b.c };
-    if (!(ss.cool && b.t < ss.cool)) { const sig = Core.signal(win, L, s, null); if (sig) { pend = sig; pendAtr = Core.atr(win, 14, L); } }
-    const e = T.equity(m); if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
+    if (!(ss.cool && b.t < ss.cool)) { const pc = T.posOf(m, id), sig = opt.sigFn ? opt.sigFn(bars, i, pc ? Math.sign(pc.qty) : 0) : Core.signal(win, L, s, null); if (sig) { pend = sig; pendAtr = Core.atr(win, 14, L); } }
+    const e = T.equity(m); if (opt.since && sinceEq == null && b.d >= opt.since) sinceEq = eq.length ? eq[eq.length - 1] : a.cash0; if (e > peak) peak = e; const dd = peak > 0 ? (peak - e) / peak : 0; if (dd > maxDD) maxDD = dd; eq.push(e);
     const y = b.d.slice(0, 4); if (yCur && y !== yCur) { years[yCur] = Math.round(eq[eq.length - 2] - yPrev); yPrev = eq[eq.length - 2]; } yCur = y;
   }
   const end = eq.length ? eq[eq.length - 1] : a.cash0; if (yCur) years[yCur] = Math.round(end - yPrev);
   const step = Math.max(1, Math.ceil(eq.length / 160)), curve = []; for (let i = 0; i < eq.length; i += step) curve.push(Math.round(eq[i] - a.cash0)); curve.push(Math.round(end - a.cash0));
-  return { pnl: Math.round(end - a.cash0), ret: r2((end / a.cash0 - 1) * 100), maxDD: r2(maxDD * 100), trades: st.n, win: st.n ? Math.round(st.wins / st.n * 100) : null, pf: st.loss > 0 ? r2(st.gain / st.loss) : null,
+  const pe = T.posOf(m, id), endState = { dir: pe ? Math.sign(pe.qty) : 0, avg: pe ? pe.avg : null, pend, cool: !!(ss.cool && bars.length && bars[bars.length - 1].t < ss.cool), sincePnl: sinceEq == null ? null : Math.round(end - sinceEq) };
+  return { end: endState, pnl: Math.round(end - a.cash0), ret: r2((end / a.cash0 - 1) * 100), maxDD: r2(maxDD * 100), trades: st.n, win: st.n ? Math.round(st.wins / st.n * 100) : null, pf: st.loss > 0 ? r2(st.gain / st.loss) : null,
     long: Math.round(st.long), short: Math.round(st.short), fees: Math.round(a.fees), years, curve, bust: !!(S.errors[id] && /保證金/.test(S.errors[id])) };
 }
 /* 對照組：第一天買進一口、一路抱到最後（含每月換月成本） */
@@ -209,6 +214,8 @@ if (require.main === module) {
     } else if (mode === 'study') {
       if (!H) throw new Error('找不到 ' + hp);
       const cfg = JSON.parse(fs.readFileSync(process.argv[5] || 'config.json', 'utf8')), R = study(H, cfg);
+      /* Claude 判斷規則的回測（含法人籌碼）；籌碼檔不存在或失敗都不影響上面的結果 */
+      try { let HC = null; try { HC = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(hp), 'histC.json'), 'utf8')); } catch (e) {} R.rules = require('./rules.js').study(H, HC, cfg); console.log('規則回測', R.rules.variants.map(v => v.key + '/' + v.dir + ' ' + v.ret + '%').join('、')); } catch (e) { console.log('規則回測失敗：' + e.message); }
       fs.writeFileSync(process.argv[4] || 'data/daily.json', JSON.stringify(R));
       console.log(R.from, '→', R.to, R.days, '天；抱著不動', R.bench.ret + '%（回撤 ' + R.bench.maxDD + '%）');
       R.rank.slice(0, 8).forEach(r => console.log(r.rank, r.label, r.dir, r.stop, r.ret + '%', '回撤 ' + r.maxDD + '%', '前段 ' + r.is + '%', '後段 ' + r.oos + '%', r.ok ? '通過' : ''));

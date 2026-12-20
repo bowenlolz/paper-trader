@@ -280,6 +280,31 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     await run([{ id: 'c2', ts: w.now - 1000, symbol: 'BTCUSDT', action: 'flat', reason: '出場' }]); assert(!S.acct.crypto.pos.BTCUSDT, '應平倉');
     if (S.q['0050'] && S.q['0050'].live) { await run([{ id: 't2', ts: w.now - 1000, symbol: '0050', action: 'long', sl: 4, reason: '做多' }]); assert(S.acct.tw.pos['0050'].qty > 0, '台股應可做多'); }
   });
+  await test('規則回測：條件成立才進場、籌碼反向時不進場、跌破 20 日線出場；回補只查缺少的月份', async () => {
+    const R = require('../engine/rules.js'), D2 = require('../engine/daily.js');
+    /* 先跌 120 天再漲 200 天的日 K */
+    const bars = []; for (let i = 0; i < 320; i++) { const base = i < 120 ? 20000 - i * 30 : 16400 + (i - 120) * 40 + Math.sin(i / 2) * 60, d = new Date(Date.UTC(2020, 0, 1 + i)).toISOString().slice(0, 10).replace(/-/g, '');
+      bars.push({ t: Date.UTC(2020, 0, 1 + i) / 1000 - 8 * 3600, d, o: base - 5, h: base + 80, l: base - 80, c: base, v: 1, raw: base, roll: false }); }
+    const cfg = baseCfg(); cfg.init.fut = 1000000; const vP = R.VARIANTS[0], vF = R.VARIANTS[1];
+    const P = R.prepare(bars, null); let firstBuy = -1; for (let i = 60; i < bars.length && firstBuy < 0; i++) if (R.ruleSig(P, i, vP, true, 0) === 'buy') firstBuy = i;
+    assert(firstBuy > 120, '下跌段不應出現做多訊號'); const c = R.conds(P, firstBuy, vP); assert(c.up && c.trigL, '做多訊號出現時方向與短線條件都要成立');
+    assert.strictEqual(R.ruleSig(P, 100, vP, true, 0), 'sell', '下跌段、多空都做時應放空'); assert.strictEqual(R.ruleSig(P, 100, vP, false, 0), null, '只做多時下跌段不動作');
+    /* 外資淨部位一路往空方加：有籌碼確認的版本不應做多 */
+    const chips = { inst: {}, pcr: {} }; bars.forEach((b, i) => { chips.inst[b.d] = { f: -1000 * i }; });
+    const PF = R.prepare(bars, chips); assert.strictEqual(R.ruleSig(PF, firstBuy, vF, true, 0), null, '外資反向加碼時不進場'); assert.strictEqual(R.ruleSig(PF, firstBuy, vP, true, 0), 'buy', '只看價格的版本不受影響');
+    /* 持有多單時收盤跌破 20 日線 → 出場 */
+    const dropAt = 100; assert.strictEqual(R.ruleSig(P, dropAt, vP, false, 1), 'exit', '多單在空方結構下應出場'); assert.strictEqual(R.ruleSig(P, dropAt, vP, true, 1), 'sell', '多空都做時直接反手');
+    const r = R.run(bars, null, cfg, vP, 'long'); assert(r.pnl > 0 && r.end.dir === 1, '上漲段應持有多單且獲利');
+    const calls = []; const csvP = '日期,賣權成交量,買權成交量,買賣權成交量比率%,賣權未平倉量,買權未平倉量,買賣權未平倉量比率%\r\n';
+    const f = async (url, o) => { calls.push(url); const m = decodeURIComponent(o.body).match(/queryStartDate=(\d{4})\/(\d{2})/), y = m[1], mo = m[2];
+      const txt = /pcRatio/.test(url) ? csvP + y + '/' + mo + '/05,1,1,90.5,1,1,110.2,\r\n' : '日期,商品名稱,身份別,a,b,c,d,e,f,g,h,i,j,k,l\r\n' + y + '/' + mo + '/05,臺股期貨,外資及陸資,1,1,1,1,-5,1,1,1,1,1,-123,1\r\n';
+      return { ok: true, arrayBuffer: async () => new TextEncoder().encode(txt).buffer }; };
+    const TD = global.TextDecoder; global.TextDecoder = function () { return new TD('utf-8'); };
+    try { const now = Date.UTC(2026, 11, 16, 10); const H = await R.fetchChips({ fetch: f, now, gap: 0, years: 1 }); const n1 = calls.length; assert.strictEqual(n1, 36, '一年加暖機共 18 個月，兩個來源');
+      assert.strictEqual(H.inst['20261205'].f, -123); assert.strictEqual(H.pcr['20261205'].oi, 110.2);
+      await R.fetchChips({ fetch: f, now: now + 86400e3, gap: 0, years: 1, hist: H }); assert.strictEqual(calls.length - n1, 2, '再跑一次只更新當月');
+    } finally { global.TextDecoder = TD; }
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {
