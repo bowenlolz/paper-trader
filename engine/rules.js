@@ -15,7 +15,9 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pad = n => String(n).padStart(2, '0'), r2 = x => Math.round(x * 100) / 100;
 const VARIANTS = [{ key: 'p', name: '只看價格', f: 0, c: 0 }, { key: 'f', name: '價格＋外資期貨', f: 1, c: 0 }, { key: 'c', name: '價格＋Put/Call 比', f: 0, c: 1 }, { key: 'fc', name: '價格＋外資期貨＋Put/Call 比', f: 1, c: 1 }];
-const OFFICIAL = { key: 'fc', dir: 'both' }; // 實盤對照用的版本，事先指定，不看回測結果挑
+/* 實盤對照用的版本。原本事先指定為「價格＋外資期貨＋Put/Call 比、多空都做」；2026-12-20 使用者看過八個版本的回測後，
+   指定改用「價格＋外資期貨、只做多」。這是看過結果才選的，它的回測數字會偏樂觀，之後要以實盤紀錄為準 */
+const OFFICIAL = { key: 'f', dir: 'long' };
 const STOP = { unit: 'atr', sl: 2, tp: 0, trail: 0 };
 
 /* ---------- 籌碼回補 ---------- */
@@ -102,11 +104,11 @@ function verdict(H, HC, cfg) {
   const why = [];
   if (c) { why.push('大方向：收盤 ' + n0(c.C) + '、20 日均 ' + n0(c.m20) + '、60 日均 ' + n0(c.m60) + ' → ' + (c.up ? '多方' : c.dn ? '空方' : '不明確，不進場'));
     why.push('短線：5 日均 ' + n0(c.m5) + '、K ' + n0(c.K) + ' / D ' + n0(c.D) + ' → ' + (c.trigL ? '轉強' : c.trigS ? '轉弱' : '沒有明確轉向'));
-    why.push('外資臺股期貨淨未平倉 ' + sg(c.f) + ' 口，近 3 日變化 ' + sg(c.f3) + ' → ' + (c.f3 == null ? '無資料（不列入）' : c.f3 > 0 ? '偏多方' : c.f3 < 0 ? '偏空方' : '持平'));
-    why.push('Put/Call 未平倉比 ' + sg(c.p) + '%，20 日平均 ' + sg(c.pAvg) + '% → ' + (c.p == null || c.pAvg == null ? '無資料（不列入）' : c.p >= c.pAvg ? '偏多方' : '偏空方')); }
+    if (v.f) why.push('外資臺股期貨淨未平倉 ' + sg(c.f) + ' 口，近 3 日變化 ' + sg(c.f3) + ' → ' + (c.f3 == null ? '無資料（不列入）' : c.f3 > 0 ? '偏多方' : c.f3 < 0 ? '偏空方' : '持平'));
+    if (v.c) why.push('Put/Call 未平倉比 ' + sg(c.p) + '%，20 日平均 ' + sg(c.pAvg) + '% → ' + (c.p == null || c.pAvg == null ? '無資料（不列入）' : c.p >= c.pAvg ? '偏多方' : '偏空方')); }
   if (r.end.cool) why.push('剛停損出場，冷卻中暫不進場');
   const nm = x => (x > 0 ? '做多' : x < 0 ? '放空' : '空手');
-  return { date: bars[L].d, dir, target, signal: pend || null, both, text: '規則目前部位：' + nm(dir) + (pend ? '；下一個交易日開盤要' + (pend === 'exit' ? '出場' : pend === 'buy' ? '做多' : '放空') : '；沒有新訊號') + '。規則的目標部位是「' + nm(target) + '」', why, avg: r.end.avg,
+  return { date: bars[L].d, dir, target, signal: pend || null, both, name: v.name + '、' + (both ? '多空都做' : '只做多'), text: '規則版本「' + v.name + '、' + (both ? '多空都做' : '只做多（不放空）') + '」。規則目前部位：' + nm(dir) + (pend ? '；下一個交易日開盤要' + (pend === 'exit' ? '出場' : pend === 'buy' ? '做多' : '放空') : '；沒有新訊號') + '。規則的目標部位是「' + nm(target) + '」', why, avg: r.end.avg,
     stopNote: '規則停損為進場時 2 倍日線波動（ATR14）', chipsTo: Object.keys((HC && HC.inst) || {}).sort().pop() || null };
 }
 module.exports = { VARIANTS, OFFICIAL, fetchChips, prepare, conds, ruleSig, run, study, verdict };
