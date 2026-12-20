@@ -273,7 +273,7 @@ async function runOnce(opt) {
   const syms = (cfg.symbols || []).map(s => Object.assign({}, DEF, s, paused ? { on: false } : null)).filter(s => s.market !== 'fut' || FUT[s.id]);
   const byId = {}; syms.forEach(s => { byId[s.id] = s; });
   /* Claude 判斷的標的：有 AI 指定停損點數時優先採用；否則保留 config.json 設定的保底停損作為硬風控 */
-  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; if (+r.sl > 0 || +r.tp > 0 || +r.trail > 0) Object.assign(s, { unit: 'pts', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0, trailAct: +r.trailAct || 0 }); } });
+  syms.forEach(s => { if (s.type === 'ai') { const r = (S.sym && S.sym[s.id] && S.sym[s.id].aiRisk) || {}; if (+r.sl > 0 || +r.tp > 0 || +r.trail > 0) Object.assign(s, { unit: s.market === 'fut' ? 'pts' : 'pct', sl: +r.sl || 0, tp: +r.tp || 0, trail: +r.trail || 0, trailAct: +r.trailAct || 0 }); } });
   S.events = []; S.eventItems = [];
   const T = makeTrader(cfg, S, sec, byId);
   const { spec, equity, order, sizeFor, actOn, riskBar, stepBar, posOf, ev, canOpen } = T;
@@ -462,10 +462,10 @@ async function runOnce(opt) {
     if (qty && Math.sign(qty) === want) { ss.aiRisk = mkAiRisk(d); done('已有同方向部位，更新停損停利'); continue; }
     let block = null;
     if (paused) block = '系統已緊急暫停'; else if (S.acct[m].halt) block = '回撤保護暫停中'; else if (s.pauseNew) block = '已設定暫停新進場';
-    else if (inNoEntry(s.noEntry, nowSec)) block = '目前是禁止進場時段'; else if (want < 0 && !(m === 'fut' && s.dir === 'both')) block = '設定為只做多';
+    else if (inNoEntry(s.noEntry, nowSec)) block = '目前是禁止進場時段'; else if (want < 0 && !((m === 'fut' || m === 'crypto') && s.dir === 'both')) block = '設定為只做多';
     else if (!canOpen(m, s, ss, nowSec)) block = '已達單日上限';
     if (block) { done('未進場：' + block); ev(name + ' Claude 判斷' + (want > 0 ? '做多' : '放空') + '，但' + block + '，沒有進場', m); continue; }
-    ss.aiRisk = mkAiRisk(d); Object.assign(s, { unit: 'pts' }, ss.aiRisk); ss.atrNow = null;
+    ss.aiRisk = mkAiRisk(d); Object.assign(s, { unit: m === 'fut' ? 'pts' : 'pct' }, ss.aiRisk); ss.atrNow = null; // 期貨用點數，台股與加密貨幣用百分比
     const n = sizeFor(m, s, qv.last, ss);
     if (n > 0 && order(m, s.id, want, n, qv.last, nowSec, 'Claude 判斷' + (want > 0 ? '做多' : '放空') + '｜' + why)) done('已進場'); else done('下單失敗');
   }

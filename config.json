@@ -103,7 +103,7 @@
       "id": "BTCUSDT",
       "on": true,
       "tf": "4h",
-      "type": "donchian",
+      "type": "ai",
       "donchEn": 20,
       "donchEx": 10,
       "fast": 10,
@@ -117,7 +117,8 @@
       "sl": 2,
       "tp": 0,
       "trail": 2.5,
-      "trailAct": 2
+      "trailAct": 2,
+      "prevType": "donchian"
     },
     {
       "market": "crypto",
@@ -165,7 +166,7 @@
       "name": "元大台灣50",
       "on": true,
       "tf": "1d",
-      "type": "trend",
+      "type": "ai",
       "fast": 20,
       "slow": 60,
       "adxMin": 0,
@@ -176,7 +177,8 @@
       "sl": 4,
       "tp": 0,
       "trail": 4,
-      "trailAct": 5
+      "trailAct": 5,
+      "prevType": "trend"
     }
   ],
   "risk": {
@@ -189,5 +191,9 @@
     "hour": 14
   },
   "slipPts": 2,
-  "aiSince": 1797614855196
+  "aiSince": 1797614855196,
+  "aiSinceBy": {
+    "BTCUSDT": 1797772382841,
+    "0050": 1797772382841
+  }
 }

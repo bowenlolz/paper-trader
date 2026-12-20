@@ -8,19 +8,20 @@ try { sh("git fetch -q origin '+data:refs/remotes/origin/data'"); } catch (e) { 
 const show = f => { try { return JSON.parse(sh('git show origin/data:' + f)); } catch (e) { return null; } };
 const S = show('state.json'), HD = show('histD.json'), cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
 if (!S) { console.log('讀不到 state.json，無法判斷。'); process.exit(1); }
-const id = process.argv[2] || 'TMF', s = (cfg.symbols || []).find(x => x.id === id) || {}, ss = (S.sym || {})[id] || {}, q = (S.q || {})[id] || {}, a = S.acct.fut;
+const id = process.argv[2] || 'TMF', s = (cfg.symbols || []).find(x => x.id === id) || {}, ss = (S.sym || {})[id] || {}, q = (S.q || {})[id] || {}, mk = s.market || 'fut', isFut = mk === 'fut', a = S.acct[mk];
+const mult = isFut ? ({ TXF: 200, MXF: 50, TMF: 10 }[id] || 10) : 1, cur = mk === 'crypto' ? 'USDT' : '元', U = isFut ? '點' : '%', tfName = s.tf || S.tf, qtyU = isFut ? ' 口' : mk === 'tw' ? ' 股' : '';
 const tp = ms => new Date(ms + 8 * 3600e3).toISOString().replace('T', ' ').slice(5, 16), n0 = x => (x == null ? '—' : Math.round(x)), now = Date.now();
 const eq = a.eq && a.eq.length ? a.eq[a.eq.length - 1][1] : a.cash0, peak = a.peak || Math.max.apply(null, (a.eq || [[0, a.cash0]]).map(x => x[1]));
 const p = a.pos[id];
-console.log('現在（台北）', tp(now), '｜資料更新', tp(S.updated), '（' + Math.round((now - S.updated) / 60000) + ' 分鐘前）｜週期', S.tf);
+console.log('現在（台北）', tp(now), '｜資料更新', tp(S.updated), '（' + Math.round((now - S.updated) / 60000) + ' 分鐘前）｜週期', tfName, '｜市場', { fut: '台指期', tw: '台股', crypto: '加密貨幣（24 小時交易）' }[mk]);
 console.log('標的', id, q.name || '', '｜最新價', q.last, '｜昨收', q.ref, '｜報價即時', q.live ? '是（開盤中）' : '否（休市或無報價）');
-console.log('部位', p ? (p.qty > 0 ? '多 ' : '空 ') + Math.abs(p.qty) + ' 口，成本 ' + p.avg + '，未實現 ' + Math.round((q.last - p.avg) * p.qty * 10) + ' 元' : '無', '｜目前停損/停利/移動（點）', JSON.stringify(ss.aiRisk || null));
+console.log('部位', p ? (p.qty > 0 ? '多 ' : '空 ') + Math.abs(p.qty) + qtyU + '，成本 ' + p.avg + '，未實現 ' + Math.round((q.last - p.avg) * p.qty * mult * 100) / 100 + ' ' + cur : '無', '｜目前停損/停利/移動（' + U + '）', JSON.stringify(ss.aiRisk || null));
 const ddPct = peak ? (peak - eq) / peak * 100 : 0, ddRem = Math.max(0, (cfg.risk.maxDrawdownPct || 0) - ddPct), ddRemNtd = Math.max(0, Math.round(peak * ddRem / 100));
-console.log('期貨帳戶權益', n0(eq), '（起始 ' + a.cash0 + '）｜高點', n0(peak), '｜回撤', ddPct.toFixed(2) + '%', '｜回撤保護上限', cfg.risk.maxDrawdownPct + '%（剩餘緩衝 ' + ddRem.toFixed(2) + '% ≈ ' + ddRemNtd + ' 元）', a.halt ? '｜★回撤保護暫停中，不能進場' : ddRem <= 1.5 ? '｜⚠ 逼近回撤上限，僅在極高把握時出手且嚴控停損' : '');
-console.log('保底硬停損（引擎層）', s.sl ? s.sl + ' ' + (s.unit || 'pts') : '未設', '｜十年回測提醒：台指期做空長期期望值低（66 組雙向僅 8 組做空獲利），日線站上 MA20/60 時慎空');
-console.log('今天', JSON.stringify(ss.day || {}), '｜限制：單日進場', s.dayTrades, '次、單日虧損', s.dayLoss, '元、禁入時段', s.noEntry || '無', '、每盤收盤前平倉', s.flat ? '是' : '否', cfg.paused ? '｜★系統緊急暫停中' : '');
+console.log({ fut: '期貨', tw: '台股', crypto: '加密貨幣' }[mk] + '帳戶權益', n0(eq), '（起始 ' + a.cash0 + '）｜高點', n0(peak), '｜回撤', ddPct.toFixed(2) + '%', '｜回撤保護上限', cfg.risk.maxDrawdownPct + '%（剩餘緩衝 ' + ddRem.toFixed(2) + '% ≈ ' + ddRemNtd + ' ' + cur + '）', a.halt ? '｜★回撤保護暫停中，不能進場' : ddRem <= 1.5 ? '｜⚠ 逼近回撤上限，僅在極高把握時出手且嚴控停損' : '');
+console.log('保底硬停損（引擎層）', s.sl ? s.sl + ' ' + (s.unit || 'pts') : '未設', '｜可放空', (mk !== 'tw' && s.dir === 'both') ? '是' : '否（只能做多或空手）', isFut ? '｜十年回測提醒：台指期做空長期期望值低（66 組雙向僅 8 組做空獲利），日線站上 MA20/60 時慎空' : '｜每次進場約用帳戶 ' + (s.pct || 20) + '% 的資金');
+console.log('今天', JSON.stringify(ss.day || {}), '｜限制：單日進場', s.dayTrades || '不限', '次、單日虧損上限', s.dayLoss || '未設', '、禁入時段', s.noEntry || '無', '、每盤收盤前平倉', isFut ? (s.flat ? '是' : '否') : '不適用', cfg.paused ? '｜★系統緊急暫停中' : '');
 console.log('上一次判斷', ss.ai ? tp(ss.ai.at) + ' ' + ss.ai.action + ' → ' + ss.ai.result + '｜' + ss.ai.reason : '無');
-const bars = (ss.series || []).slice(-160), L = bars.length - 1;
+const bars = ((S.bars && S.bars[id] && S.bars[id].length ? S.bars[id] : ss.series) || []).slice(-160), L = bars.length - 1;
 const r1 = x => (x == null ? '—' : Math.round(x * 10) / 10);
 let h1Dir = '—', h4Dir = '—', d1Dir = '—', atr1h = null, adx1h = null;
 if (L > 30) {
@@ -33,17 +34,19 @@ if (L > 30) {
   const b4m = new Map(); bars.forEach(b => { const t = b.t - b.t % 14400, x = b4m.get(t); if (!x) b4m.set(t, { t, o: b.o, h: b.h, l: b.l, c: b.c }); else { if (b.h > x.h) x.h = b.h; if (b.l < x.l) x.l = b.l; x.c = b.c; } });
   const b4 = Array.from(b4m.values()).sort((a, b) => a.t - b.t), c4 = b4.map(b => b.c), m4 = Core.sma(c4, 20);
   if (b4.length >= 20 && m4[b4.length - 1] != null) h4Dir = c4[b4.length - 1] > m4[b4.length - 1] ? '站上 4h MA20（偏多）' : '跌破 4h MA20（偏空）';
-  console.log('\n60 分 K 指標（最後一根可能還沒收完）：' + [two('均線5', ma5), two('均線20', ma20), two('均線60', ma60), two('K', kdv.K || kdv.k), two('D', kdv.D || kdv.d), two('RSI14', Core.rsi(cl, 14)), two('MACD柱', hist), 'ADX14 ' + r1(adx1h) + (adx1h != null ? (adx1h >= 25 ? '（強趨勢）' : adx1h >= 20 ? '（有趨勢）' : '（盤整）') : '')].join('、'));
-  if (atr1h) {
+  console.log('\n' + tfName + ' K 指標（最後一根可能還沒收完）：' + [two('均線5', ma5), two('均線20', ma20), two('均線60', ma60), two('K', kdv.K || kdv.k), two('D', kdv.D || kdv.d), two('RSI14', Core.rsi(cl, 14)), two('MACD柱', hist), 'ADX14 ' + r1(adx1h) + (adx1h != null ? (adx1h >= 25 ? '（強趨勢）' : adx1h >= 20 ? '（有趨勢）' : '（盤整）') : '')].join('、'));
+  if (atr1h && !isFut) { const pc = k => Math.round(atr1h * k / (q.last || cl[L]) * 1000) / 10; console.log('ATR14 約 ' + r1(atr1h) + '（價格的 ' + pc(1) + '%）｜停損參考：1.5x=' + pc(1.5) + '%、2x=' + pc(2) + '%、3x=' + pc(3) + '%'); }
+  if (atr1h && isFut) {
     const a15 = Math.round(atr1h * 1.5), a20 = Math.round(atr1h * 2), a25 = Math.round(atr1h * 2.5), a30 = Math.round(atr1h * 3);
     console.log('ATR14 約 ' + n0(atr1h) + ' 點｜動態風控建議（1口微台）：1.5x=' + a15 + '點(' + (a15 * 10) + '元)、2x=' + a20 + '點(' + (a20 * 10) + '元)、2.5x=' + a25 + '點(' + (a25 * 10) + '元)、3x=' + a30 + '點(' + (a30 * 10) + '元)' + (ddRemNtd > 0 && a20 * 10 > ddRemNtd ? '｜⚠ 2xATR 已超過剩餘回撤緩衝(' + ddRemNtd + '元)' : ''));
   }
   const win20 = bars.slice(-20), hh20 = Math.max.apply(null, win20.map(b => b.h)), ll20 = Math.min.apply(null, win20.map(b => b.l));
-  console.log('60 分 K 近 20 根海龜通道：上軌 ' + n0(hh20) + '（距 ' + n0(hh20 - (q.last || cl[L])) + ' 點）／ 下軌 ' + n0(ll20) + '（距 ' + n0((q.last || cl[L]) - ll20) + ' 點）');
-  console.log('\n最近 30 根 60 分 K（台北時間 開 高 低 收）');
+  console.log(tfName + ' K 近 20 根海龜通道：上軌 ' + r1(hh20) + '（距 ' + r1(hh20 - (q.last || cl[L])) + '）／ 下軌 ' + r1(ll20) + '（距 ' + r1((q.last || cl[L]) - ll20) + '）');
+  if (!isFut) console.log('趨勢：' + tfName + ' ' + h1Dir);
+  console.log('\n最近 30 根 ' + tfName + ' K（台北時間 開 高 低 收）');
   bars.slice(-30).forEach(b => console.log(tp(b.t * 1000), b.o, b.h, b.l, b.c));
 }
-if (HD && HD.fut) {
+if (isFut && HD && HD.fut) {
   const db = D.continuous(HD.fut).bars, m = n => Math.round(db.slice(-n).reduce((x, b) => x + b.c, 0) / n);
   const m20 = m(20), m60 = m(60), lastD = db[db.length - 1], d5 = db.slice(-5), d20 = db.slice(-20);
   d1Dir = lastD.c > m20 && m20 > m60 ? '多頭結構（收>MA20>MA60）' : lastD.c < m20 && m20 < m60 ? '空頭結構（收<MA20<MA60）' : '均線糾結';
@@ -51,12 +54,12 @@ if (HD && HD.fut) {
   console.log('【關鍵支撐壓力位】前日高 ' + n0(lastD.h) + ' / 低 ' + n0(lastD.l) + ' / 收 ' + n0(lastD.c) + '｜5日區間 ' + n0(Math.min.apply(null, d5.map(b => b.l))) + '–' + n0(Math.max.apply(null, d5.map(b => b.h))) + '｜20日海龜區間 ' + n0(Math.min.apply(null, d20.map(b => b.l))) + '–' + n0(Math.max.apply(null, d20.map(b => b.h))));
   console.log('\n日 K（日盤，連續月）：20 日均', m20, '、60 日均', m60, '｜最近 12 天（日期 開 高 低 收）'); db.slice(-12).forEach(b => console.log(b.d, b.o, b.h, b.l, b.c));
 }
-const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now));
-const tr = a.trades.slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
-try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').slice(-6).map(x => JSON.parse(x)); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}
-const all = a.trades.filter(t => t.pnl != null && t.t >= (cfg.aiSince || Infinity));
+if (mk !== 'crypto') { const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
+const tr = a.trades.filter(t => t.id === id).slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
+try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id).slice(-6); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}
+const all = a.trades.filter(t => t.id === id && t.pnl != null && t.t >= ((cfg.aiSinceBy && cfg.aiSinceBy[id]) || cfg.aiSince || Infinity));
 const w = all.filter(t => t.pnl > 0), l = all.filter(t => t.pnl <= 0);
 const avgW = w.length ? Math.round(w.reduce((x, t) => x + t.pnl, 0) / w.length) : 0;
 const avgL = l.length ? Math.round(l.reduce((x, t) => x + t.pnl, 0) / l.length) : 0;
 const longCl = all.filter(t => t.side < 0), shortCl = all.filter(t => t.side > 0);
-console.log('\n【Claude 實戰自我檢討】改由 Claude 判斷以來：平倉 ' + all.length + ' 筆、勝率 ' + (all.length ? Math.round(w.length / all.length * 100) + '%' : '—') + '（平均賺 +' + avgW + ' / 平均賠 ' + avgL + '）、多單 ' + longCl.length + ' 筆(' + Math.round(longCl.reduce((x, t) => x + t.pnl, 0)) + ') / 空單 ' + shortCl.length + ' 筆(' + Math.round(shortCl.reduce((x, t) => x + t.pnl, 0)) + ')、累計損益 ' + Math.round(all.reduce((x, t) => x + t.pnl, 0)) + ' 元');
+console.log('\n【Claude 實戰自我檢討】改由 Claude 判斷以來：平倉 ' + all.length + ' 筆、勝率 ' + (all.length ? Math.round(w.length / all.length * 100) + '%' : '—') + '（平均賺 +' + avgW + ' / 平均賠 ' + avgL + '）、多單 ' + longCl.length + ' 筆(' + Math.round(longCl.reduce((x, t) => x + t.pnl, 0)) + ') / 空單 ' + shortCl.length + ' 筆(' + Math.round(shortCl.reduce((x, t) => x + t.pnl, 0)) + ')、累計損益 ' + Math.round(all.reduce((x, t) => x + t.pnl, 0)) + ' ' + cur);

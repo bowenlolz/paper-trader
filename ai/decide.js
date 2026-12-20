@@ -1,39 +1,46 @@
 'use strict';
 /* 給排程的 Claude 工作階段用：寫下這一次的判斷，推上 GitHub 後引擎會在幾分鐘內照做。
    用法：node ai/decide.js <long|short|flat|hold> --sl 180 [--tp 400] [--trail 0] --reason "理由" [--news "新聞一｜新聞二"] [--symbol TMF] [--dry]
-   long＝做多（有空單會先平掉）、short＝放空、flat＝平倉出場、hold＝維持現狀。進場一定要給停損點數（50～600）。 */
+   long＝做多（有空單會先平掉）、short＝放空、flat＝平倉出場、hold＝維持現狀。進場一定要給停損：期貨是點數（50～600），台股與加密貨幣是百分比（0.5～15）。 */
 const fs = require('fs'), path = require('path'), { execSync } = require('child_process');
 const root = path.join(__dirname, '..'), argv = process.argv.slice(2), action = argv[0];
 const opt = k => { const i = argv.indexOf('--' + k); return i > 0 ? argv[i + 1] : null; }, die = m => { console.error('錯誤：' + m); process.exit(1); };
 if (!['long', 'short', 'flat', 'hold'].includes(action)) die('第一個參數要是 long、short、flat 或 hold');
 const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, trailAct = +opt('trailAct') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry'), force = argv.includes('--force');
 if (reason.length < 10) die('--reason 請寫清楚判斷理由（至少 10 個字）');
-if ((action === 'long' || action === 'short') && !(sl >= 50 && sl <= 600)) die('進場一定要給停損點數 --sl（50～600 點）');
-if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小');
 if ((action === 'long' || action === 'short') && tp > 0 && tp < sl * 1.2 && !force) die('風險報酬比不足：--tp (' + tp + ') 至少需為 --sl (' + sl + ') 的 1.2 倍（若確定要送請加 --force）');
 const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')), s = (cfg.symbols || []).find(x => x.id === symbol);
 if (!s || s.type !== 'ai') die(symbol + ' 目前不是「由 Claude 判斷」模式，沒有寫入');
+/* 停損停利的單位：期貨用點數，台股與加密貨幣用百分比 */
+const mk = s.market || 'fut', isFut = mk === 'fut', entry = action === 'long' || action === 'short';
+if (isFut) { if (entry && !(sl >= 50 && sl <= 600)) die('進場一定要給停損點數 --sl（50～600 點）'); if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小'); }
+else { if (entry && !(sl >= 0.5 && sl <= 15)) die('進場一定要給停損百分比 --sl（0.5～15，單位 %）'); if (tp && tp < 0.5) die('--tp 太小'); if (trail && trail < 0.5) die('--trail 太小'); }
+if (action === 'short' && !(mk !== 'tw' && s.dir === 'both')) die(symbol + ' 設定為只做多，不能放空');
 const sh = c => execSync(c, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-let price = null, pos = null, ddRemNtd = null;
+let price = null, pos = null, ddRemNtd = null, eqNow = null;
 try {
   sh("git fetch -q origin '+data:refs/remotes/origin/data'");
   const S = JSON.parse(sh('git show origin/data:state.json'));
   price = S.q[symbol] && S.q[symbol].last;
-  const a = S.acct.fut, p = a.pos[symbol]; pos = p ? p.qty : 0;
+  const a = S.acct[mk], p = a.pos[symbol]; pos = p ? p.qty : 0;
   const eq = a.eq && a.eq.length ? a.eq[a.eq.length - 1][1] : a.cash0, peak = a.peak || eq, lim = +(cfg.risk && cfg.risk.maxDrawdownPct) || 0;
-  if (lim > 0 && peak > 0) ddRemNtd = Math.max(0, Math.round(peak * (lim - (peak - eq) / peak * 100) / 100));
+  eqNow = eq; if (lim > 0 && peak > 0) ddRemNtd = Math.max(0, Math.round(peak * (lim - (peak - eq) / peak * 100) / 100));
 } catch (e) {}
 const mult = { TXF: 200, MXF: 50, TMF: 10 }[symbol] || 10;
-if ((action === 'long' || action === 'short') && ddRemNtd != null && ddRemNtd < 2000 && sl * mult > Math.max(800, ddRemNtd * 0.9) && !force) {
+if (isFut && entry && ddRemNtd != null && ddRemNtd < 2000 && sl * mult > Math.max(800, ddRemNtd * 0.9) && !force) {
   die('回撤護欄：帳戶剩餘回撤緩衝僅約 ' + ddRemNtd + ' 元，本次 --sl ' + sl + ' 點（' + (sl * mult) + ' 元）可能直接觸發回撤熔斷；請縮小停損、改用 hold，或明確加 --force');
 }
+/* 台股與加密貨幣：這筆單停損時大約會賠多少（部位約占帳戶 pct%），超過剩餘回撤緩衝就擋下來 */
+if (!isFut && entry && ddRemNtd != null && eqNow != null && !force) { const est = eqNow * (+s.pct || 20) / 100 * sl / 100; if (est > ddRemNtd * 0.9) die('回撤護欄：這筆單停損約賠 ' + Math.round(est) + '，超過帳戶剩餘回撤緩衝 ' + ddRemNtd + '；請縮小停損或改用 hold'); }
 const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
-const d = { id, ts, symbol, market: 'fut', action, sl, tp, trail, reason };
+const d = { id, ts, symbol, market: mk, action, sl, tp, trail, unit: isFut ? 'pts' : 'pct', reason };
 if (trailAct > 0) d.trailAct = trailAct;
 const news = (opt('news') || '').split(/[｜|]/).map(x => x.trim()).filter(Boolean).slice(0, 6);
 console.log(JSON.stringify(Object.assign({ price, pos, news }, d), null, 1));
 if (dry) { console.log('（--dry：沒有寫入）'); process.exit(0); }
-fs.writeFileSync(path.join(__dirname, 'decision.json'), JSON.stringify({ items: [d] }, null, 1) + '\n');
+/* 每個標的保留最新一筆；其他標的還沒過期（40 分鐘內）的決定要留著，不然會被這次蓋掉 */
+let others = []; try { others = (JSON.parse(fs.readFileSync(path.join(__dirname, 'decision.json'), 'utf8')).items || []).filter(x => x && x.symbol !== symbol && ts - x.ts < 40 * 60000); } catch (e) {}
+fs.writeFileSync(path.join(__dirname, 'decision.json'), JSON.stringify({ items: others.concat([d]) }, null, 1) + '\n');
 fs.appendFileSync(path.join(__dirname, 'journal.jsonl'), JSON.stringify(Object.assign({}, d, { price, pos, news })) + '\n');
 /* 推上 GitHub；剛好有別人同時更新就重新對齊再推一次 */
 try {

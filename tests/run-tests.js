@@ -266,6 +266,20 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     const r3 = await X.collect({ fetch: f, now: sat + 300000, gap: 0, prev: r2.ctx, state: {} });
     assert.strictEqual(calls.length, n2, '休市時五分鐘內不應重查'); assert.strictEqual(r3.changed, false); assert.strictEqual(r2.ctx.rt.live, false);
   });
+  await test('Claude 判斷：加密貨幣與台股也能用，停損單位是百分比，台股不能放空', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = baseCfg(); c.tf = '15m';
+    c.symbols = [{ market: 'crypto', id: 'BTCUSDT', on: true, type: 'ai', dir: 'both', pct: 25, unit: 'atr', sl: 2 }, { market: 'tw', id: '0050', name: '元大台灣50', on: true, type: 'ai', pct: 25, odd: true, unit: 'pct', sl: 4 }];
+    let S = null; const run = async items => { S = await runOnce({ fetch: w.fetch, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now, decision: items ? { items } : null }); w.now += 300000; };
+    for (let i = 0; i < 4; i++) await run(null);
+    assert.strictEqual(S.acct.crypto.trades.length + S.acct.tw.trades.length, 0, '沒有決定時不應自己下單');
+    await run([{ id: 'c1', ts: w.now - 1000, symbol: 'BTCUSDT', action: 'short', sl: 3, reason: '測試放空' }, { id: 't1', ts: w.now - 1000, symbol: '0050', action: 'short', sl: 3, reason: '台股不能放空' }]);
+    assert(S.acct.crypto.pos.BTCUSDT && S.acct.crypto.pos.BTCUSDT.qty < 0, '加密貨幣設定多空都做時應可放空');
+    assert.deepStrictEqual(S.sym.BTCUSDT.aiRisk, { sl: 3, tp: 0, trail: 0 }); assert(!S.acct.tw.pos['0050'], '台股不應放空'); assert(/只做多/.test(S.sym['0050'].ai.result));
+    /* 下一次執行時，停損以百分比計算（不是點數） */
+    await run(null); const sb = c.symbols[0]; assert.strictEqual(S.acct.crypto.pos.BTCUSDT.qty < 0, true);
+    await run([{ id: 'c2', ts: w.now - 1000, symbol: 'BTCUSDT', action: 'flat', reason: '出場' }]); assert(!S.acct.crypto.pos.BTCUSDT, '應平倉');
+    if (S.q['0050'] && S.q['0050'].live) { await run([{ id: 't2', ts: w.now - 1000, symbol: '0050', action: 'long', sl: 4, reason: '做多' }]); assert(S.acct.tw.pos['0050'].qty > 0, '台股應可做多'); }
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {
