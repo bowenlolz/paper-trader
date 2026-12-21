@@ -415,7 +415,11 @@ async function runOnce(opt) {
         ss.contract = fq.contract;
         S.q[id] = { last: fq.price, ref: fq.ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: FUT[id].name + '（' + fq.contract + '）', live: !!sess && now - L.t * 1000 < symSec * 1000 + 20 * 60000 };
       }
-    } catch (e) { S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e); }
+    } catch (e) {
+      /* 期貨休市時（週末、兩盤之間）期交所的行情主機偶爾回錯誤：這時本來就不交易，不算行情異常也不發通知 */
+      if (m === 'fut' && !futSession(now)) { if (S.q[id]) S.q[id].live = false; }
+      else S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e);
+    }
   }
   /* 手動指令佇列（由看盤頁寫入 config.json 的 commands，執行一次後記進 S.doneCmds） */
   S.doneCmds = Array.isArray(S.doneCmds) ? S.doneCmds : [];
@@ -526,7 +530,8 @@ if (require.main === module) {
   const cfg = JSON.parse(fs.readFileSync(process.argv[3] || 'config.json', 'utf8'));
   let state = null; try { state = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (e) {}
   /* 每分鐘觸發時，沒有新 K 棒、沒有成交也沒有事件就不存檔，避免 data 分支每分鐘多一筆紀錄 */
-  const snap = st => JSON.stringify([Object.keys((st && st.sym) || {}).sort().map(k => [k, st.sym[k].lastEval]), ['crypto', 'tw', 'fut'].map(m => (st && st.acct && st.acct[m] ? [st.acct[m].trades.length, Object.keys(st.acct[m].pos).length, !!st.acct[m].halt] : 0))]);
+  /* aiId 也算進去：Claude 送出「維持現狀」時沒有成交也沒有事件，不存檔的話引擎會一直當成還沒處理，30 分鐘後誤報作廢 */
+  const snap = st => JSON.stringify([Object.keys((st && st.sym) || {}).sort().map(k => [k, st.sym[k].lastEval, st.sym[k].aiId || null]), ['crypto', 'tw', 'fut'].map(m => (st && st.acct && st.acct[m] ? [st.acct[m].trades.length, Object.keys(st.acct[m].pos).length, !!st.acct[m].halt] : 0))]);
   const before = snap(state), lastCommit = (state && state.commitT) || 0;
   let decision = null; try { decision = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(process.argv[3] || 'config.json'), 'ai', 'decision.json'), 'utf8')); } catch (e) {}
   runOnce({ config: cfg, state, decision }).then(async S => {

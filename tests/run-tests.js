@@ -305,6 +305,20 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
       await R.fetchChips({ fetch: f, now: now + 86400e3, gap: 0, years: 1, hist: H }); assert.strictEqual(calls.length - n1, 2, '再跑一次只更新當月');
     } finally { global.TextDecoder = TD; }
   });
+  await test('引擎：期貨休市時行情主機回錯誤不算異常；Claude 的「維持現狀」會被記成已處理', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = futCfg({ type: 'ai', dir: 'both', sl: 0, tp: 0, trail: 0 });
+    let S = null; for (let i = 0; i < 3; i++) { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now }); w.now += 300000; }
+    /* 週日下午：報價查得到但 K 線那支回 HTTP 520 */
+    const sun = Date.UTC(2026, 11, 13, 6, 15), bad = async (url, o) => { if (/getChartData/.test(url)) return { ok: false, status: 520, json: async () => ({}), text: async () => '' }; return w.fetch(url, o); };
+    w.now = sun; S = await runOnce({ fetch: bad, config: c, state: S, now: sun });
+    assert(!S.errors.TMF, '休市時不應記錄行情錯誤：' + S.errors.TMF); assert(!S.events.some(e => /讀取失敗/.test(e)));
+    /* 「維持現狀」處理後，下一次執行不會再處理同一筆，也不會過 30 分鐘後誤報作廢 */
+    const w2 = world(); w2.now = Date.UTC(2026, 11, 8, 2, 0); let S2 = null; for (let i = 0; i < 3; i++) { S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now }); w2.now += 300000; }
+    const dec = { items: [{ id: 'h1', ts: w2.now - 1000, symbol: 'TMF', action: 'hold', reason: '觀望測試' }] };
+    S2 = await runOnce({ fetch: w2.fetch, config: c, state: S2, now: w2.now, decision: dec }); assert.strictEqual(S2.sym.TMF.aiId, 'h1'); assert.strictEqual(S2.sym.TMF.ai.result, '觀望');
+    w2.now += 40 * 60000; S2 = await runOnce({ fetch: w2.fetch, config: c, state: JSON.parse(JSON.stringify(S2)), now: w2.now, decision: dec });
+    assert.strictEqual(S2.sym.TMF.ai.result, '觀望', '已處理過的決定不應變成逾時'); assert(!S2.events.some(e => /作廢/.test(e)));
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {
