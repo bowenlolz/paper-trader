@@ -450,7 +450,8 @@ async function runOnce(opt) {
     if (!d || !d.id || !d.symbol) continue;
     const s = byId[d.symbol], m = s && s.market; if (!s || s.type !== 'ai' || !S.acct[m]) continue;
     const ss = S.sym[s.id] || (S.sym[s.id] = {}); if (ss.aiId === d.id) continue;
-    const done = res => { ss.aiId = d.id; ss.ai = { id: d.id, ts: d.ts || null, action: d.action, sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0, reason: String(d.reason || '').slice(0, 400), result: res, at: now }; };
+    const tv = d.team && typeof d.team === 'object' ? { tech: d.team.tech && d.team.tech.view, chips: d.team.chips && d.team.chips.view, macro: d.team.macro && d.team.macro.view, risk: d.team.risk && d.team.risk.view, bear: String(d.team.bear || '').slice(0, 300) } : undefined; // 團隊各角色的立場，給看盤頁顯示
+    const done = res => { ss.aiId = d.id; ss.ai = { id: d.id, team: tv, ts: d.ts || null, action: d.action, sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0, reason: String(d.reason || '').slice(0, 400), result: res, at: now }; };
     const name = spec(m, s.id).name, qv = S.q[s.id], why = String(d.reason || '').replace(/\s+/g, ' ').slice(0, 60);
     if (!d.ts || now - d.ts > 30 * 60000) { done('逾時未執行'); ev(name + ' Claude 的判斷超過 30 分鐘沒有被執行，已作廢', m); continue; }
     if (!(qv && qv.last != null && (m === 'crypto' || qv.live))) continue; // 休市或暫時沒有報價：下次再試，超過 30 分鐘作廢

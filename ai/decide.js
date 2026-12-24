@@ -37,7 +37,15 @@ let rule = null; const deviate = String(opt('deviate') || '').trim();
 if (isFut) { try { const HD = JSON.parse(sh('git show origin/data:histD.json')); let HC = null; try { HC = JSON.parse(sh('git show origin/data:histC.json')); } catch (e) {} const v = require('../engine/rules.js').verdict(HD, HC, cfg); if (v) rule = { date: v.date, target: v.target, signal: v.signal }; } catch (e) {} }
 if (rule && entry) { const want = action === 'long' ? 1 : -1; if (want !== rule.target && deviate.length < 10) die('這次' + (want > 0 ? '做多' : '放空') + '和規則的目標部位（' + (rule.target > 0 ? '做多' : rule.target < 0 ? '放空' : '空手') + '）不同。若確定要做，請加 --deviate "偏離規則的原因"（至少 10 個字）；否則改送 hold'); }
 const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
-const d = { id, ts, symbol, market: mk, action, sl, tp, trail, unit: isFut ? 'pts' : 'pct', reason };
+/* 團隊討論：技術面、籌碼面、消息面各自表態（long／short／hold），風控表態（ok／no），反方提出質疑，最後由主審決定。
+   每個角色的立場都記進紀錄，之後才能統計誰比較準。進場的門檻寫死在這裡：三個分析角色至少兩個同方向、沒有人反方向、風控同意 */
+const role = (k, allowed) => { const raw = String(opt(k) || '').trim(), m = raw.match(/^([a-zA-Z]+)\s*[：:]\s*([\s\S]+)$/); if (!m) return null; const view = m[1].toLowerCase(); if (allowed.indexOf(view) < 0 || m[2].trim().length < 8) return null; return { view, why: m[2].trim().slice(0, 240) }; };
+const team = { tech: role('tech', ['long', 'short', 'hold']), chips: role('chips', ['long', 'short', 'hold']), macro: role('macro', ['long', 'short', 'hold']), risk: role('risk', ['ok', 'no']), bear: String(opt('bear') || '').trim().slice(0, 300) };
+const miss = ['tech', 'chips', 'macro', 'risk'].filter(k => !team[k]); if (team.bear.length < 15) miss.push('bear');
+if (miss.length) die('團隊意見不完整（' + miss.join('、') + '）。格式：--tech "long：理由" --chips "hold：理由" --macro "short：理由"（三者擇一 long／short／hold）、--risk "ok：理由"（ok 或 no）、--bear "反方的質疑，至少 15 個字"');
+if (entry) { const dir = action, opp = action === 'long' ? 'short' : 'long', views = [team.tech.view, team.chips.view, team.macro.view], agree = views.filter(v => v === dir).length, against = views.filter(v => v === opp).length;
+  if (agree < 2 || against > 0 || team.risk.view !== 'ok') die('團隊門檻未過：技術面、籌碼面、消息面同意' + (dir === 'long' ? '做多' : '放空') + '的有 ' + agree + ' 個、反方向 ' + against + ' 個、風控「' + team.risk.view + '」。進場需要至少 2 個同方向、沒有反方向、風控 ok；請改送 hold，不要為了過門檻而改寫角色意見'); }
+const d = { id, ts, symbol, market: mk, action, sl, tp, trail, unit: isFut ? 'pts' : 'pct', reason, team };
 if (trailAct > 0) d.trailAct = trailAct;
 if (rule) { d.rule = rule; if (deviate) d.deviate = deviate; }
 const news = (opt('news') || '').split(/[｜|]/).map(x => x.trim()).filter(Boolean).slice(0, 6);

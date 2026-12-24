@@ -60,6 +60,12 @@ if (RULE) { console.log('\n【規則判定】（截至 ' + RULE.date + ' 日 K �
 if (mk !== 'crypto') { const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
 const tr = a.trades.filter(t => t.id === id).slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
 try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id).slice(-6); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}
+/* 團隊各角色的近期表現：某次表態做多或放空之後，到至少 3 小時後的下一筆紀錄為止，價格有沒有往那個方向走（變動不到 0.15% 不計） */
+try { const J = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id && x.team && x.price), st = {};
+  J.forEach((e, i) => { const nx = J.slice(i + 1).find(y => y.ts - e.ts >= 3 * 3600e3 && y.price); if (!nx) return; const ch = (nx.price - e.price) / e.price * 100; if (Math.abs(ch) < 0.15) return;
+    ['tech', 'chips', 'macro'].forEach(k => { const v = e.team[k] && e.team[k].view; if (v !== 'long' && v !== 'short') return; const o = st[k] || (st[k] = { n: 0, ok: 0 }); o.n++; if ((v === 'long') === (ch > 0)) o.ok++; }); });
+  const nm = { tech: '技術面', chips: '籌碼面', macro: '消息面' }, ks = Object.keys(st);
+  console.log('\n團隊各角色表態後的方向命中（樣本少時不要當真）：' + (ks.length ? ks.map(k => nm[k] + ' ' + st[k].ok + '/' + st[k].n).join('、') : '還沒有足夠紀錄')); } catch (e) {}
 const all = a.trades.filter(t => t.id === id && t.pnl != null && t.t >= ((cfg.aiSinceBy && cfg.aiSinceBy[id]) || cfg.aiSince || Infinity));
 const w = all.filter(t => t.pnl > 0), l = all.filter(t => t.pnl <= 0);
 const avgW = w.length ? Math.round(w.reduce((x, t) => x + t.pnl, 0) / w.length) : 0;
