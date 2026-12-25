@@ -112,8 +112,8 @@ async function collect(opt) {
       for (const d of miss) { await sleep(3000 * gap); const x = parseSpot(await (await get(f, 'https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=day&dayDate=' + d + '&response=json')).json()); if (x && x.d === d) C.spot[d] = { f: x.f, t: x.t, s: x.s, all: x.all }; }
       keep(C.spot, 10); });
     /* 開休市日期表：一週更新一次，今年與明年各查一次 */
-    if (!C.hol || now - (C.hol.checked || 0) > 7 * 86400e3) await step('holidays', async () => { const yr = T.getUTCFullYear() - 1911, set = new Set((C.hol && C.hol.dates) || []);
-      for (const y of [yr, yr + 1]) { const j = await (await get(f, 'https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&queryYear=' + y)).json(); parseHolidays(j).forEach(d => set.add(d)); await sleep(2500 * gap); }
+    if (!C.hol || now - (C.hol.checked || 0) > 7 * 86400e3 || !(C.hol.dates || []).some(d => d.slice(0, 4) === String(T.getUTCFullYear()))) await step('holidays', async () => { const yr = T.getUTCFullYear(), set = new Set((C.hol && C.hol.dates) || []);
+      for (const y of [yr, yr + 1]) { const j = await (await get(f, 'https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&date=' + y + '0101')).json(); parseHolidays(j).forEach(d => set.add(d)); await sleep(2500 * gap); }
       const keep0 = (T.getUTCFullYear() - 1) + '0101'; C.hol = { checked: now, dates: Array.from(set).filter(d => d >= keep0).sort() }; });
     await step('breadth', async () => { const b = parseBreadth(await (await get(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=MS')).json()); if (b) C.breadth = b; });
   }
