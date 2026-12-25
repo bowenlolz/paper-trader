@@ -96,8 +96,12 @@ async function twQuote(f, id) {
   const r = ((j && j.msgArray) || []).find(x => x.c === id); if (!r) throw new Error('證交所沒有回傳 ' + id + ' 報價');
   return { price: num(r.z), ref: num(r.y), tl: +r.tlong || 0, name: r.n || '' };
 }
+/* 休市日（國定假日等，來自證交所的開休市日期表）。日盤與當晚的夜盤都不開；清晨的夜盤屬於前一天，前一天休市才算休市 */
+let HOLIDAYS = new Set();
+const ymdTpe = ms => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '');
 function futSession(nowMs) {
   const d = new Date(nowMs + 8 * 3600e3); const wd = d.getUTCDay(), hm = d.getUTCHours() * 60 + d.getUTCMinutes();
+  if (HOLIDAYS.size && HOLIDAYS.has(ymdTpe(hm < 300 ? nowMs - 86400e3 : nowMs))) return null;
   if (wd >= 1 && wd <= 5 && hm >= 525 && hm <= 825) return '0';
   if ((wd >= 1 && wd <= 5 && hm >= 900) || (wd >= 2 && wd <= 6 && hm < 300)) return '1';
   return null;
@@ -253,6 +257,7 @@ function makeTrader(cfg, S, sec, byId) {
 }
 
 async function runOnce(opt) {
+  HOLIDAYS = new Set((opt && opt.holidays) || []);
   const f = opt.fetch || fetch, cfg = opt.config, now = opt.now || Date.now(), nowSec = now / 1000;
   const tf = TF[cfg.tf] ? cfg.tf : '5m', sec = TF[tf];
   const S = opt.state && opt.state.acct ? opt.state : { acct: {}, sym: {}, q: {}, bars: {} };
@@ -415,6 +420,8 @@ async function runOnce(opt) {
         ss.contract = fq.contract;
         S.q[id] = { last: fq.price, ref: fq.ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: FUT[id].name + '（' + fq.contract + '）', live: !!sess && now - L.t * 1000 < symSec * 1000 + 20 * 60000 };
       }
+      /* Claude 判斷的標的：停損停利每次執行都用最新報價檢查，不必等這根 K 線收完（BTC 是 4 小時 K、0050 是日 K，等收完太慢） */
+      if (s.on && s.type === 'ai' && posOf(m, id) && S.q[id] && S.q[id].last != null && (m === 'crypto' || S.q[id].live)) { const px = S.q[id].last; riskBar(m, s, { t: nowSec - symSec, o: px, h: px, l: px, c: px }, ss, symSec); }
     } catch (e) {
       /* 期貨休市時（週末、兩盤之間）期交所的行情主機偶爾回錯誤：這時本來就不交易，不算行情異常也不發通知 */
       if (m === 'fut' && !futSession(now)) { if (S.q[id]) S.q[id].live = false; }
@@ -535,7 +542,9 @@ if (require.main === module) {
   const snap = st => JSON.stringify([Object.keys((st && st.sym) || {}).sort().map(k => [k, st.sym[k].lastEval, st.sym[k].aiId || null]), ['crypto', 'tw', 'fut'].map(m => (st && st.acct && st.acct[m] ? [st.acct[m].trades.length, Object.keys(st.acct[m].pos).length, !!st.acct[m].halt] : 0))]);
   const before = snap(state), lastCommit = (state && state.commitT) || 0;
   let decision = null; try { decision = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(process.argv[3] || 'config.json'), 'ai', 'decision.json'), 'utf8')); } catch (e) {}
-  runOnce({ config: cfg, state, decision }).then(async S => {
+  /* 休市日曆由盤面摘要那一步每週更新，存在同一個資料夾的 context.json */
+  let holidays = []; try { holidays = (JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(process.argv[2] || 'data/state.json'), 'context.json'), 'utf8')).hol || {}).dates || []; } catch (e) {}
+  runOnce({ config: cfg, state, decision, holidays }).then(async S => {
     /* 手機通知：Discord webhook 或 Telegram 機器人，金鑰放在 GitHub Secrets */
     const env = process.env, chan = { discord: !!env.DISCORD_WEBHOOK_URL, telegram: !!(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) };
     const lines = S.events.slice(); const key = JSON.stringify(chan);

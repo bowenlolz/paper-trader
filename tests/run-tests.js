@@ -319,6 +319,24 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     w2.now += 40 * 60000; S2 = await runOnce({ fetch: w2.fetch, config: c, state: JSON.parse(JSON.stringify(S2)), now: w2.now, decision: dec });
     assert.strictEqual(S2.sym.TMF.ai.result, '觀望', '已處理過的決定不應變成逾時'); assert(!S2.events.some(e => /作廢/.test(e)));
   });
+  await test('Claude 判斷：停損每次執行都用最新報價檢查，不等 K 線收完；休市日期貨不算行情異常', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 1); const c = baseCfg(); c.tf = '15m';
+    c.symbols = [{ market: 'crypto', id: 'BTCUSDT', on: true, type: 'ai', dir: 'both', pct: 25 }];
+    let S = null; for (let i = 0; i < 2; i++) { S = await runOnce({ fetch: w.fetch, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now }); w.now += 60000; }
+    S = await runOnce({ fetch: w.fetch, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now, decision: { items: [{ id: 'L1', ts: w.now - 1000, symbol: 'BTCUSDT', action: 'long', sl: 2, reason: '測試' }] } });
+    assert(S.acct.crypto.pos.BTCUSDT.qty > 0, '應已做多'); const entry = S.acct.crypto.pos.BTCUSDT.avg, bar0 = Math.floor(w.now / 900000);
+    /* 一分鐘後同一根 15 分 K 還沒收完，價格跌 3%（超過 2% 停損） */
+    w.now += 60000; assert.strictEqual(Math.floor(w.now / 900000), bar0, '測試前提：還在同一根 K 線');
+    const drop = async (url, o) => { const r = await w.fetch(url, o); if (!url.includes('klines')) return r; const j = await r.json(), L = j[j.length - 1]; L[4] = String(entry * 0.97); L[3] = L[4]; return { ok: true, json: async () => j }; };
+    S = await runOnce({ fetch: drop, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now });
+    assert(!S.acct.crypto.pos.BTCUSDT, 'K 線還沒收完也應該停損出場'); assert(/停損/.test(S.acct.crypto.trades.slice(-1)[0].reason));
+    /* 休市日：週二日盤時間，期交所整個回錯誤，不應記錄行情異常 */
+    const w2 = world(); w2.now = Date.UTC(2026, 11, 8, 2, 0); const cf = futCfg({}); let S2 = null; for (let i = 0; i < 2; i++) { S2 = await runOnce({ fetch: w2.fetch, config: cf, state: S2, now: w2.now }); w2.now += 300000; }
+    const bad = async url => { if (/taifex/.test(url)) return { ok: false, status: 403, json: async () => ({}), text: async () => '' }; return w2.fetch(url); };
+    const S3 = await runOnce({ fetch: bad, config: cf, state: JSON.parse(JSON.stringify(S2)), now: w2.now, holidays: ['20261208'] }); assert(!S3.errors.TMF, '休市日不應記錄行情錯誤');
+    const S4 = await runOnce({ fetch: bad, config: cf, state: JSON.parse(JSON.stringify(S2)), now: w2.now }); assert(/行情讀取失敗/.test(S4.errors.TMF || ''), '不是休市日時，盤中讀不到仍要算異常');
+    const X = require('../engine/context.js'); assert.deepStrictEqual(X.parseHolidays({ data: [['2027-01-01', '中華民國開國紀念日', ''], ['2027-01-04', '國曆新年開始交易日', ''], ['2027-02-01', '農曆春節前最後交易日', ''], ['2027-02-02', '市場無交易，僅辦理結算交割作業。', '']] }), ['20270101', '20270202']);
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {

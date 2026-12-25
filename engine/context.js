@@ -55,6 +55,11 @@ function parseBreadth(j) {
   const pick = re => { const r = (t.data || []).find(x => re.test(x[0])); const m = r && String(r[2]).replace(/,/g, '').match(/^(\d+)(?:\((\d+)\))?/); return m ? [+m[1], m[2] == null ? null : +m[2]] : [null, null]; };
   const u = pick(/^上漲/), dn = pick(/^下跌/), fl = pick(/^持平/); return { d: j.date, up: u[0], upLimit: u[1], down: dn[0], downLimit: dn[1], flat: fl[0] };
 }
+/* 證交所開休市日期表 → 休市的日期（YYYYMMDD）。「開始交易日」「最後交易日」是有開盤的日子，不算休市 */
+function parseHolidays(j) {
+  if (!j || !Array.isArray(j.data)) return [];
+  return j.data.filter(r => r && /^\d{4}-\d{2}-\d{2}$/.test(String(r[0])) && !/開始交易|最後交易/.test(String(r[1]))).map(r => String(r[0]).replace(/-/g, ''));
+}
 /* 證交所每日成交資訊 → [{ d, val: 成交值（億）, idx: 收盤指數, chg }] */
 function parseTurnover(j) {
   if (!j || j.stat !== 'OK' || !Array.isArray(j.data)) return [];
@@ -87,7 +92,7 @@ async function collect(opt) {
   const stale = want && (lastOf(C.inst) < want || lastOf(C.pcr) < want || lastOf(C.spot) < want || !C.breadth || C.breadth.d < want);
   const since = now - (C.dailyCheck || 0);
   /* 上次有來源失敗的話，10 分鐘後就重試 */
-  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt') || !Object.keys(C.inst || {}).length || !Object.keys(C.pcr || {}).length || !Object.keys(C.spot || {}).length;
+  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt') || !C.hol || !Object.keys(C.inst || {}).length || !Object.keys(C.pcr || {}).length || !Object.keys(C.spot || {}).length;
   if (!C.dailyCheck || (stale && since > 30 * 60000) || (failed && since > 10 * 60000) || since > 12 * 3600e3) {
     C.dailyCheck = now; changed = true; C.dailyErr = {}; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
     const range = 'queryStartDate=' + q(from) + '&queryEndDate=' + q(T), keep = (o, n) => { const ks = Object.keys(o).sort(); ks.slice(0, Math.max(0, ks.length - n)).forEach(k => delete o[k]); };
@@ -106,6 +111,10 @@ async function collect(opt) {
       const miss = (C.turnover || []).map(x => x.d).filter(d => !C.spot[d]).slice(-2);
       for (const d of miss) { await sleep(3000 * gap); const x = parseSpot(await (await get(f, 'https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=day&dayDate=' + d + '&response=json')).json()); if (x && x.d === d) C.spot[d] = { f: x.f, t: x.t, s: x.s, all: x.all }; }
       keep(C.spot, 10); });
+    /* 開休市日期表：一週更新一次，今年與明年各查一次 */
+    if (!C.hol || now - (C.hol.checked || 0) > 7 * 86400e3) await step('holidays', async () => { const yr = T.getUTCFullYear() - 1911, set = new Set((C.hol && C.hol.dates) || []);
+      for (const y of [yr, yr + 1]) { const j = await (await get(f, 'https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&queryYear=' + y)).json(); parseHolidays(j).forEach(d => set.add(d)); await sleep(2500 * gap); }
+      const keep0 = (T.getUTCFullYear() - 1) + '0101'; C.hol = { checked: now, dates: Array.from(set).filter(d => d >= keep0).sort() }; });
     await step('breadth', async () => { const b = parseBreadth(await (await get(f, 'https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&type=MS')).json()); if (b) C.breadth = b; });
   }
   C.errors = Object.assign({}, C.dailyErr || {}, errs); C.src = { rt: '證交所基本市況報導', fut: '期交所三大法人、Put/Call 比', spot: '證交所三大法人買賣金額、大盤統計' };
@@ -133,7 +142,7 @@ function text(C, now) {
   const e = Object.keys(C.errors || {}); if (e.length) L.push('（這次沒抓到：' + e.join('、') + '，以上為較早的資料）');
   return L.join('\n');
 }
-module.exports = { parseMis, parseFutInst, parsePcr, parseSpot, parseBreadth, parseTurnover, collect, text, STOCKS };
+module.exports = { parseHolidays, parseMis, parseFutInst, parsePcr, parseSpot, parseBreadth, parseTurnover, collect, text, STOCKS };
 
 if (require.main === module) {
   const out = process.argv[2] || 'data/context.json'; let prev = null, state = null;

@@ -57,7 +57,7 @@ if (isFut && HD && HD.fut) {
 /* 可回測的規則現在怎麼說（只有台指期有；規則用日 K 與法人籌碼，新聞不在內） */
 let RULE = null; if (isFut && HD && HD.fut) { try { RULE = require('../engine/rules.js').verdict(HD, show('histC.json'), cfg); } catch (e) {} }
 if (RULE) { console.log('\n【規則判定】（截至 ' + RULE.date + ' 日 K 收盤；籌碼資料到 ' + (RULE.chipsTo || '無') + '）' + RULE.text); RULE.why.forEach(x => console.log('・' + x)); console.log('・' + RULE.stopNote + '。你的決定若和規則的目標部位方向相反，或規則是空手而你要進場，送出時必須加 --deviate "偏離原因"'); }
-if (mk !== 'crypto') { const CX = show('context.json'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
+if (mk !== 'crypto') { const CX = show('context.json'); if (CX && CX.hol && (CX.hol.dates || []).indexOf(new Date(now + 8 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '')) >= 0) console.log('\n★今天是休市日（證交所開休市日期表），台股與期貨日盤不開盤'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
 const tr = a.trades.filter(t => t.id === id).slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
 try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id).slice(-6); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}
 /* 團隊各角色的近期表現：某次表態做多或放空之後，到至少 3 小時後的下一筆紀錄為止，價格有沒有往那個方向走（變動不到 0.15% 不計） */

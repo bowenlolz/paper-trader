@@ -5,6 +5,10 @@
 const fs = require('fs'), path = require('path'), { execSync } = require('child_process');
 const root = path.join(__dirname, '..'), argv = process.argv.slice(2), action = argv[0];
 const opt = k => { const i = argv.indexOf('--' + k); return i > 0 ? argv[i + 1] : null; }, die = m => { console.error('錯誤：' + m); process.exit(1); };
+/* node ai/decide.js push：把前面用 --defer 暫存的決定一次推上去（三個標的只觸發一次引擎執行與一次網頁更新） */
+if (action === 'push') { const shp = c => execSync(c, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); let ok = false;
+  for (let i = 0; i < 4 && !ok; i++) { try { shp('git push -q origin HEAD:main'); ok = true; } catch (e) { try { shp('git pull -q --rebase origin main'); } catch (e2) {} } }
+  if (!ok) die('推送失敗，判斷沒有送出'); console.log('已送出，引擎會在幾分鐘內執行。'); process.exit(0); }
 if (!['long', 'short', 'flat', 'hold'].includes(action)) die('第一個參數要是 long、short、flat 或 hold');
 const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, trailAct = +opt('trailAct') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry'), force = argv.includes('--force');
 if (reason.length < 10) die('--reason 請寫清楚判斷理由（至少 10 個字）');
@@ -40,10 +44,11 @@ const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16)
 /* 團隊討論：技術面、籌碼面、消息面各自表態（long／short／hold），風控表態（ok／no），反方提出質疑，最後由主審決定。
    每個角色的立場都記進紀錄，之後才能統計誰比較準。進場的門檻寫死在這裡：三個分析角色至少兩個同方向、沒有人反方向、風控同意 */
 const role = (k, allowed) => { const raw = String(opt(k) || '').trim(), m = raw.match(/^([a-zA-Z]+)\s*[：:]\s*([\s\S]+)$/); if (!m) return null; const view = m[1].toLowerCase(); if (allowed.indexOf(view) < 0 || m[2].trim().length < 8) return null; return { view, why: m[2].trim().slice(0, 240) }; };
-const team = { tech: role('tech', ['long', 'short', 'hold']), chips: role('chips', ['long', 'short', 'hold']), macro: role('macro', ['long', 'short', 'hold']), risk: role('risk', ['ok', 'no']), bear: String(opt('bear') || '').trim().slice(0, 300) };
+/* 加密貨幣沒有可靠的籌碼資料時，籌碼面可以表態 na（不計票），這時技術面與消息面必須都同意才能進場 */
+const team = { tech: role('tech', ['long', 'short', 'hold']), chips: role('chips', mk === 'crypto' ? ['long', 'short', 'hold', 'na'] : ['long', 'short', 'hold']), macro: role('macro', ['long', 'short', 'hold']), risk: role('risk', ['ok', 'no']), bear: String(opt('bear') || '').trim().slice(0, 300) };
 const miss = ['tech', 'chips', 'macro', 'risk'].filter(k => !team[k]); if (team.bear.length < 15) miss.push('bear');
 if (miss.length) die('團隊意見不完整（' + miss.join('、') + '）。格式：--tech "long：理由" --chips "hold：理由" --macro "short：理由"（三者擇一 long／short／hold）、--risk "ok：理由"（ok 或 no）、--bear "反方的質疑，至少 15 個字"');
-if (entry) { const dir = action, opp = action === 'long' ? 'short' : 'long', views = [team.tech.view, team.chips.view, team.macro.view], agree = views.filter(v => v === dir).length, against = views.filter(v => v === opp).length;
+if (entry) { const dir = action, opp = action === 'long' ? 'short' : 'long', views = [team.tech.view, team.chips.view, team.macro.view].filter(v => v !== 'na'), agree = views.filter(v => v === dir).length, against = views.filter(v => v === opp).length;
   if (agree < 2 || against > 0 || team.risk.view !== 'ok') die('團隊門檻未過：技術面、籌碼面、消息面同意' + (dir === 'long' ? '做多' : '放空') + '的有 ' + agree + ' 個、反方向 ' + against + ' 個、風控「' + team.risk.view + '」。進場需要至少 2 個同方向、沒有反方向、風控 ok；請改送 hold，不要為了過門檻而改寫角色意見'); }
 const d = { id, ts, symbol, market: mk, action, sl, tp, trail, unit: isFut ? 'pts' : 'pct', reason, team };
 if (trailAct > 0) d.trailAct = trailAct;
@@ -59,6 +64,7 @@ fs.appendFileSync(path.join(__dirname, 'journal.jsonl'), JSON.stringify(Object.a
 try {
   sh('git add ai/decision.json ai/journal.jsonl');
   sh('git -c user.name="Claude" -c user.email="noreply@anthropic.com" commit -q -m "Claude 判斷：' + symbol + ' ' + action + '"');
+  if (argv.includes('--defer')) { console.log('已暫存（還沒送出）。全部標的都暫存後，執行 node ai/decide.js push 一次送出。'); process.exit(0); }
   let ok = false; for (let i = 0; i < 4 && !ok; i++) { try { sh('git push -q origin HEAD:main'); ok = true; } catch (e) { try { sh('git pull -q --rebase origin main'); } catch (e2) {} } }
   if (!ok) die('推送失敗，這次判斷沒有送出');
   console.log('已送出，引擎會在幾分鐘內執行。');
