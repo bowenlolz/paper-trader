@@ -8,8 +8,10 @@ const get = (name, url, o) => { o = o || {};
   const code = sh('curl -sL --max-time 25 ' + UA + ' -o /tmp/x.bin -w "%{http_code} %{size_download} %{content_type}" ' + (o.data ? '--data "' + o.data + '" ' : '') + (o.ref ? '-e "' + o.ref + '" ' : '') + '"' + url + '"');
   let body = ''; try { const buf = fs.readFileSync('/tmp/x.bin'); body = o.big5 ? new TextDecoder('big5').decode(buf) : buf.toString('utf8'); } catch (e) {}
   out.r.push({ name, http: code, len: body.length, head: body.slice(0, o.n || 1500), tail: o.tail ? body.slice(-o.tail) : undefined }); sh('sleep 3'); };
-for (const [a, b] of [['2026/12/03', '2026/12/19'], ['2026/12/03', '2026/12/18'], ['2026/12/12', '2026/12/19'], ['2026/12/14', '2026/12/18'], ['2026/12/10', '2026/12/18']])
-  get('inst ' + a + '~' + b, 'https://www.taifex.com.tw/cht/3/futContractsDateDown', { data: 'queryStartDate=' + encodeURIComponent(a) + '&queryEndDate=' + encodeURIComponent(b) + '&commodityId=TXF', big5: true, ref: 'https://www.taifex.com.tw/cht/3/futContractsDate', n: 260 });
+get('twse holiday rwd', 'https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json', { n: 3000 });
+get('twse holiday openapi', 'https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule', { n: 2500 });
+get('twse holiday 2027', 'https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&queryYear=116', { n: 1500 });
 fs.writeFileSync(process.argv[2] || 'probe.json', JSON.stringify(out, null, 1)); console.log(JSON.stringify(out).slice(0, 2000));
 // 診斷觸發 2026-12-19 盤面摘要
 // 再測 inst 區間
+// 測休市日曆
