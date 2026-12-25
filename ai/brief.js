@@ -18,7 +18,7 @@ console.log('標的', id, q.name || '', '｜最新價', q.last, '｜昨收', q.r
 console.log('部位', p ? (p.qty > 0 ? '多 ' : '空 ') + Math.abs(p.qty) + qtyU + '，成本 ' + p.avg + '，未實現 ' + Math.round((q.last - p.avg) * p.qty * mult * 100) / 100 + ' ' + cur : '無', '｜目前停損/停利/移動（' + U + '）', JSON.stringify(ss.aiRisk || null));
 const ddPct = peak ? (peak - eq) / peak * 100 : 0, ddRem = Math.max(0, (cfg.risk.maxDrawdownPct || 0) - ddPct), ddRemNtd = Math.max(0, Math.round(peak * ddRem / 100));
 console.log({ fut: '期貨', tw: '台股', crypto: '加密貨幣' }[mk] + '帳戶權益', n0(eq), '（起始 ' + a.cash0 + '）｜高點', n0(peak), '｜回撤', ddPct.toFixed(2) + '%', '｜回撤保護上限', cfg.risk.maxDrawdownPct + '%（剩餘緩衝 ' + ddRem.toFixed(2) + '% ≈ ' + ddRemNtd + ' ' + cur + '）', a.halt ? '｜★回撤保護暫停中，不能進場' : ddRem <= 1.5 ? '｜⚠ 逼近回撤上限，僅在極高把握時出手且嚴控停損' : '');
-console.log('保底硬停損（引擎層）', s.sl ? s.sl + ' ' + (s.unit || 'pts') : '未設', '｜可放空', (mk !== 'tw' && s.dir === 'both') ? '是' : '否（只能做多或空手）', isFut ? '｜十年回測提醒：台指期做空長期期望值低（66 組雙向僅 8 組做空獲利），日線站上 MA20/60 時慎空' : '｜每次進場約用帳戶 ' + (s.pct || 20) + '% 的資金');
+console.log('停損', s.type === 'ai' ? '由每次判斷給定（設定檔裡的停損參數在 Claude 模式下不使用）' : (s.sl ? s.sl + ' ' + (s.unit || 'pts') : '未設'), '｜可放空', (mk !== 'tw' && s.dir === 'both') ? '是' : '否（只能做多或空手）', isFut ? '｜十年回測提醒：台指期做空長期期望值低（66 組雙向僅 8 組做空獲利），日線站上 MA20/60 時慎空' : '｜每次進場約用帳戶 ' + (s.pct || 20) + '% 的資金');
 console.log('今天', JSON.stringify(ss.day || {}), '｜限制：單日進場', s.dayTrades || '不限', '次、單日虧損上限', s.dayLoss || '未設', '、禁入時段', s.noEntry || '無', '、每盤收盤前平倉', isFut ? (s.flat ? '是' : '否') : '不適用', cfg.paused ? '｜★系統緊急暫停中' : '');
 console.log('上一次判斷', ss.ai ? tp(ss.ai.at) + ' ' + ss.ai.action + ' → ' + ss.ai.result + '｜' + ss.ai.reason : '無');
 const bars = ((S.bars && S.bars[id] && S.bars[id].length ? S.bars[id] : ss.series) || []).slice(-160), L = bars.length - 1;
@@ -56,7 +56,9 @@ if (isFut && HD && HD.fut) {
 }
 /* 可回測的規則現在怎麼說（只有台指期有；規則用日 K 與法人籌碼，新聞不在內） */
 let RULE = null; if (isFut && HD && HD.fut) { try { RULE = require('../engine/rules.js').verdict(HD, show('histC.json'), cfg); } catch (e) {} }
-if (RULE) { console.log('\n【規則判定】（截至 ' + RULE.date + ' 日 K 收盤；籌碼資料到 ' + (RULE.chipsTo || '無') + '）' + RULE.text); RULE.why.forEach(x => console.log('・' + x)); console.log('・' + RULE.stopNote + '。你的決定若和規則的目標部位方向相反，或規則是空手而你要進場，送出時必須加 --deviate "偏離原因"'); }
+/* BTC 用幣安日 K、0050 用引擎累積的日 K，套同一套價格規則（沒有籌碼） */
+if (!isFut) { try { const RU = require('../engine/rules.js'), dirG = RU.GENERIC_OFFICIAL[id] || 'long'; let gb = null; if (mk === 'crypto') { const HX = show('histX.json'); gb = HX && HX[id] ? RU.toBars(HX[id]) : null; } else { const b = (S.bars && S.bars[id]) || []; if (b.length > 1 && b[b.length - 1].t - b[b.length - 2].t >= 86400) gb = RU.toBars(b.map(x => [x.t, x.o, x.h, x.l, x.c])); } RULE = gb ? RU.verdictGeneric(gb, dirG) : null; } catch (e) {} }
+if (RULE) { console.log('\n【規則判定】（截至 ' + RULE.date + ' 日 K 收盤' + (isFut ? '；籌碼資料到 ' + (RULE.chipsTo || '無') : '') + '）' + RULE.text); RULE.why.forEach(x => console.log('・' + x)); console.log('・' + RULE.stopNote + '。你的決定若和規則的目標部位方向相反，或規則是空手而你要進場，送出時必須加 --deviate "偏離原因"'); }
 if (mk !== 'crypto') { const CX = show('context.json'); if (CX && CX.hol && (CX.hol.dates || []).indexOf(new Date(now + 8 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '')) >= 0) console.log('\n★今天是休市日（證交所開休市日期表），台股與期貨日盤不開盤'); console.log('\n' + require('../engine/context.js').text(CX, now)); }
 const tr = a.trades.filter(t => t.id === id).slice(-8); console.log('\n最近成交'); tr.forEach(t => console.log(tp(t.t), t.side > 0 ? '買' : '賣', t.qty, '@', t.price, t.reason, t.pnl != null ? '損益 ' + Math.round(t.pnl) : ''));
 try { const j = fs.readFileSync(path.join(__dirname, 'journal.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).filter(x => (x.symbol || 'TMF') === id).slice(-6); console.log('\n最近的判斷紀錄'); j.forEach(x => console.log(tp(x.ts), x.action, 'sl', x.sl, 'tp', x.tp, x.trail ? 'trail ' + x.trail : '', '價', x.price, '｜', x.reason)); } catch (e) {}

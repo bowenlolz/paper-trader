@@ -337,6 +337,20 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     const S4 = await runOnce({ fetch: bad, config: cf, state: JSON.parse(JSON.stringify(S2)), now: w2.now }); assert(/行情讀取失敗/.test(S4.errors.TMF || ''), '不是休市日時，盤中讀不到仍要算異常');
     const X = require('../engine/context.js'); assert.deepStrictEqual(X.parseHolidays({ data: [['2027-01-01', '中華民國開國紀念日', ''], ['2027-01-04', '國曆新年開始交易日', ''], ['2027-02-01', '農曆春節前最後交易日', ''], ['2027-02-02', '市場無交易，僅辦理結算交割作業。', '']] }), ['20270101', '20270202']);
   });
+  await test('規則基準（BTC、0050）：日 K 分頁抓取只補新的，簡化回測隔天開盤成交且不會看到未來', async () => {
+    const R = require('../engine/rules.js'), day = 86400, t0 = Date.UTC(2017, 7, 1) / 1000, total = 1300, calls = [];
+    const f = async url => { calls.push(url); const st = +url.match(/startTime=(\d+)/)[1] / 1000, i0 = Math.max(0, Math.ceil((st - t0) / day)), out = [];
+      for (let i = i0; i < Math.min(total, i0 + 1000); i++) { const t = (t0 + i * day) * 1000, p = 100 + i; out.push([t, String(p), String(p + 2), String(p - 2), String(p + 1), '10', t + day * 1000 - 1]); } return { ok: true, json: async () => out }; };
+    const now = (t0 + total * day) * 1000 + 1000; let H = await R.fetchBtcDaily({ fetch: f, now, gap: 0 });
+    assert.strictEqual(H.BTCUSDT.length, total); assert.strictEqual(calls.length, 2, '1300 根應分兩次抓'); const n1 = calls.length;
+    H = await R.fetchBtcDaily({ fetch: f, now, gap: 0, hist: H }); assert.strictEqual(H.BTCUSDT.length, total, '重跑不應重複'); assert.strictEqual(calls.length - n1, 1);
+    const bars = R.toBars(H.BTCUSDT), full = R.simpleRun(bars, 'long', 0.001); assert(full.ret > 0 && full.end.dir === 1, '一路上漲應持有多單');
+    /* 不看未來：把最後 200 根改成暴跌，前 1100 根為止的結果不應改變 */
+    const a = R.simpleRun(bars.slice(0, 1100), 'long', 0.001), crash = bars.slice(0, 1100).concat(bars.slice(1100).map((b, k) => Object.assign({}, b, { o: 1000 - k * 4, h: 1002 - k * 4, l: 996 - k * 4, c: 998 - k * 4 })));
+    const b2 = R.simpleRun(crash.slice(0, 1100), 'long', 0.001); assert.strictEqual(a.ret, b2.ret);
+    const c2 = R.simpleRun(crash, 'long', 0.001); assert(c2.end.dir === 0 && c2.trades >= 1, '暴跌後應已出場'); assert(c2.ret < full.ret);
+    const v = R.verdictGeneric(crash, 'long'); assert.strictEqual(v.target, 0, '空方結構、只做多時目標應為空手'); assert.strictEqual(R.verdictGeneric(bars.slice(0, 50), 'long'), null, '資料太少不給判定');
+  });
   /* ---------- 日線研究 ---------- */
   const D = require('../engine/daily.js');
   await test('日線：期交所 CSV 只取一般時段的單一月份合約，證交所民國日期轉西元', () => {

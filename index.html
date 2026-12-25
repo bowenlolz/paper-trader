@@ -1264,6 +1264,16 @@ function renderAI(){
     '<div class="hint">每次判斷的完整紀錄（含參考的新聞）存在 GitHub 的 ai/journal.jsonl。停損停利由引擎每根 K 線檢查；收盤前平倉、單日上限、禁入時段與回撤保護照常生效。這種做法沒辦法回測，好壞只能看之後累積的實際紀錄。</div>';
 }
 /* Claude 判斷規則的十年回測：價格規則加上法人籌碼的四種版本，各分多空都做與只做多 */
+/* BTC 與 0050 的價格規則（沒有籌碼）：目前判定與回測 */
+function rulesXHtml(dd,pc){
+  const X=DY&&DY.rulesX; if(!X) return ''; let h='';
+  for(const id of Object.keys(X)){ const R=X[id]; if(!R) continue;
+    h+='<div style="margin:14px 0 4px;font-size:13px"><b>'+esc(id)+' 的規則基準</b> <span class="muted">日 K '+nf(R.bars,0)+' 根'+(R.from?'，'+dd(R.from)+' 起':'')+'</span></div>'+(R.now?'<div style="font-size:13px;white-space:normal">'+esc(R.now.text)+'<div class="muted" style="margin-top:4px;line-height:1.7">'+R.now.why.map(esc).join('<br>')+'</div></div>':'<div class="muted" style="font-size:13px">日 K 資料還不夠，暫時沒有判定</div>');
+    if(R.variants&&R.variants.length) h+='<div class="tablebox"><table><thead><tr><th>做法</th><th>報酬</th><th>最大回撤</th><th>前 2/3</th><th>後 1/3</th><th>交易次數</th><th>勝率</th><th>賺錢年數</th></tr></thead><tbody><tr><td class="muted">買進抱著不動（對照）</td>'+pc(R.bench.ret)+pc(R.bench.maxDD,true)+pc(R.bench.is)+pc(R.bench.oos)+'<td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>'+
+      R.variants.map(v=>'<tr><td>只看價格、'+(v.dir==='both'?'多空都做':'只做多')+(v.official?' <span class="tag on">實盤對照用</span>':'')+'</td>'+pc(v.ret)+pc(v.maxDD,true)+pc(v.is)+pc(v.oos)+'<td class="num">'+v.trades+'</td><td class="num">'+(v.win==null?'—':v.win+'%')+'</td><td class="num">'+v.posY+' / '+v.nY+'</td></tr>').join('')+'</tbody></table></div>';
+    else if(R.now) h+='<div class="muted" style="font-size:12.5px">日 K 不到一年半，先不做回測，只顯示目前判定。</div>'; }
+  return h;
+}
 function rulesHtml(R,dd,pc){
   if(!R||!R.variants) return '';
   const nm=x=>x>0?'做多':x<0?'放空':'空手', ch=R.chips||{}, off=R.variants.find(v=>v.official), money=v=>(v>0?'+':'')+nf(v,0);
@@ -1276,6 +1286,7 @@ function rulesHtml(R,dd,pc){
     '<tr><td class="muted">買進抱著不動（對照）</td><td>只做多</td>'+pc(R.bench.ret)+pc(R.bench.maxDD,true)+'<td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>'+
     R.variants.map(v=>'<tr><td style="white-space:normal">'+esc(v.name)+(v.official?' <span class="tag on">實盤對照用</span>':'')+'</td><td>'+(v.dir==='both'?'多空都做':'只做多')+'</td>'+pc(v.ret)+pc(v.maxDD,true)+pc(v.is)+pc(v.oos)+'<td class="num">'+v.trades+'</td><td class="num">'+(v.win==null?'—':v.win+'%')+'</td><td class="num '+cls(v.dir==='both'?v.short:0)+'">'+(v.dir==='both'?money(v.short):'—')+'</td><td class="num">'+v.posY+' / '+v.nY+'</td></tr>').join('')+
     '</tbody></table></div>'+
+    rulesXHtml(dd,pc)+
     '<div class="hint">規則：收盤在 20 日均線之上且 20 日均線高於 60 日均線才做多（相反才放空）；進場要收盤站上 5 日均線且 KD 的 K 在 D 之上；出場是收盤跌破 20 日均線或碰到 2 倍波動的停損。籌碼確認為外資臺股期貨淨未平倉近 3 日沒有反向增加、Put/Call 未平倉比不低於 20 日平均。法人期貨資料涵蓋 '+nf(ch.instDays||0,0)+' / '+nf(ch.days||0,0)+' 個交易日'+(ch.partial?'（還在回補中）':'')+'，沒有資料的日子該項不列入判斷。「實盤對照用」是事先指定的版本，不是挑回測最好的。</div>';
 }
 let DY=null;
@@ -1344,7 +1355,7 @@ function renderBT(){
             (isPass?' <span class="tag ok">兩段獲利</span>':'')+
             '</td>'+pc(o.ret)+pc(o.maxDD,true)+'<td class="num">'+o.trades+'</td><td class="num">'+(o.win==null?'—':o.win+'%')+'</td><td class="num">'+(o.pf==null?'—':nf(o.pf,2))+'</td>'+
             (hasRank?(o.is==null?'<td></td><td></td>':pc(o.is)+pc(o.oos)):'')+
-            (hasRank?'<td>'+(isCur||idx==null?'':'<button type="button" class="btn sm" data-apply="'+esc(r.id)+'|'+idx+'">套用</button>')+'</td>':'')+'</tr>';
+            (hasRank?'<td>'+(isCur||idx==null||(syms(market).find(z=>z.id===r.id)||{}).type==='ai'?'':'<button type="button" class="btn sm" data-apply="'+esc(r.id)+'|'+idx+'">套用</button>')+'</td>':'')+'</tr>';
         };
         const curIn=hasRank?r.rank.findIndex(o=>o.label===curLabel):-1;
         return '<div class="tablebox sticky-col"><table><thead><tr><th>策略</th><th>帳戶報酬</th><th>最大回撤</th><th>平倉次數</th><th>勝率</th><th>獲利因子</th>'+(hasRank?'<th>前 2/3</th><th>後 1/3</th><th></th>':'')+'</tr></thead><tbody>'+

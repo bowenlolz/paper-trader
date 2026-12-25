@@ -111,12 +111,60 @@ function verdict(H, HC, cfg) {
   return { date: bars[L].d, dir, target, signal: pend || null, both, name: v.name + '、' + (both ? '多空都做' : '只做多'), text: '規則版本「' + v.name + '、' + (both ? '多空都做' : '只做多（不放空）') + '」。規則目前部位：' + nm(dir) + (pend ? '；下一個交易日開盤要' + (pend === 'exit' ? '出場' : pend === 'buy' ? '做多' : '放空') : '；沒有新訊號') + '。規則的目標部位是「' + nm(target) + '」', why, avg: r.end.avg,
     stopNote: '規則停損為進場時 2 倍日線波動（ATR14）', chipsTo: Object.keys((HC && HC.inst) || {}).sort().pop() || null };
 }
-module.exports = { VARIANTS, OFFICIAL, fetchChips, prepare, conds, ruleSig, run, study, verdict };
+/* ---------- 台指期以外的標的（BTC、0050）：同一套價格規則，沒有法人籌碼 ----------
+   簡化的回測：收盤判斷、隔天開盤成交，資金全數投入該標的，進場時 2 倍 ATR14 停損（當天最低／最高碰到就出場，跳空用開盤價）。
+   成本用單邊費率（含滑價）。報酬是複利的百分比，和「買進抱著不動」用同一段資料比較 */
+const GENERIC_OFFICIAL = { BTCUSDT: 'long', '0050': 'long' }; // 實盤對照用的方向，寫程式時就定下來，沒有看回測結果挑
+function simpleRun(bars, dir, cost, from) {
+  const P = prepare(bars, null), v = VARIANTS[0], both = dir === 'both', start = Math.max(80, from || 0);
+  let eq = 1, peak = 1, maxDD = 0, pos = 0, entry = 0, stop = 0, pend = null, n = 0, wins = 0, cool = -1; const years = {}; let yPrev = 1, yCur = null; const curve = [];
+  const close = px => { const r = pos > 0 ? px / entry : 2 - px / entry; eq *= r * (1 - cost); n++; if (r * (1 - cost) * (1 - cost) > 1) wins++; pos = 0; };
+  for (let i = start; i < bars.length; i++) { const b = bars[i];
+    if (pend) { if ((pend === 'exit' || (pend === 'sell' && pos > 0) || (pend === 'buy' && pos < 0)) && pos) close(b.o);
+      if (pend === 'buy' || pend === 'sell') { const a = Core.atr(bars.slice(Math.max(0, i - 60), i), 14, Math.min(60, i) - 1) || b.o * 0.03; pos = pend === 'buy' ? 1 : -1; entry = b.o; eq *= (1 - cost); stop = pos > 0 ? entry - 2 * a : entry + 2 * a; }
+      pend = null; }
+    if (pos > 0 && b.l <= stop) { close(Math.min(b.o, stop)); cool = i + 5; } else if (pos < 0 && b.h >= stop) { close(Math.max(b.o, stop)); cool = i + 5; }
+    if (i >= cool) pend = ruleSig(P, i, v, both, pos);
+    const mark = pos ? eq * (pos > 0 ? b.c / entry : 2 - b.c / entry) : eq; if (mark > peak) peak = mark; const dd = (peak - mark) / peak; if (dd > maxDD) maxDD = dd; curve.push(mark);
+    const y = b.d.slice(0, 4); if (yCur && y !== yCur) { const pm = curve[curve.length - 2]; years[yCur] = r2((pm / yPrev - 1) * 100); yPrev = pm; } yCur = y; }
+  const end = curve.length ? curve[curve.length - 1] : 1; if (yCur) years[yCur] = r2((end / yPrev - 1) * 100);
+  return { ret: r2((end - 1) * 100), maxDD: r2(maxDD * 100), trades: n, win: n ? Math.round(wins / n * 100) : null, years, end: { dir: pos, pend, cool: bars.length <= cool } };
+}
+function verdictGeneric(bars, dir) {
+  if (!bars || bars.length < 100) return null; const use = bars.slice(-420), r = simpleRun(use, dir, 0), P = prepare(use, null), L = use.length - 1, c = conds(P, L, VARIANTS[0]), n1 = x => Math.round(x * 100) / 100;
+  const pend = r.end.pend, target = pend === 'buy' ? 1 : pend === 'sell' ? -1 : pend === 'exit' ? 0 : r.end.dir, nm = x => (x > 0 ? '做多' : x < 0 ? '放空' : '空手'), why = [];
+  if (c) { why.push('大方向：收盤 ' + n1(c.C) + '、20 日均 ' + n1(c.m20) + '、60 日均 ' + n1(c.m60) + ' → ' + (c.up ? '多方' : c.dn ? '空方' : '不明確，不進場')); why.push('短線：5 日均 ' + n1(c.m5) + '、K ' + Math.round(c.K) + ' / D ' + Math.round(c.D) + ' → ' + (c.trigL ? '轉強' : c.trigS ? '轉弱' : '沒有明確轉向')); }
+  if (r.end.cool) why.push('剛停損出場，冷卻中暫不進場');
+  return { date: use[L].d, dir: r.end.dir, target, signal: pend || null, name: '只看價格、' + (dir === 'both' ? '多空都做' : '只做多'), text: '規則版本「只看價格、' + (dir === 'both' ? '多空都做' : '只做多（不放空）') + '」，用日 K。規則目前部位：' + nm(r.end.dir) + (pend ? '；下一根日 K 開盤要' + (pend === 'exit' ? '出場' : pend === 'buy' ? '做多' : '放空') : '；沒有新訊號') + '。規則的目標部位是「' + nm(target) + '」', why, stopNote: '規則停損為進場時 2 倍日線波動（ATR14）' };
+}
+function studyGeneric(bars, id, cost) {
+  const official = GENERIC_OFFICIAL[id] || 'long', out = { id, official, bars: bars.length, from: bars.length > 80 ? bars[80].d : null, to: bars.length ? bars[bars.length - 1].d : null, now: verdictGeneric(bars, official), variants: [] };
+  if (bars.length < 400) return out; // 資料不到一年半就只給目前判定，不做回測
+  const cut = 80 + Math.floor((bars.length - 80) * 2 / 3), bh = (a, b) => r2((bars[b].c / bars[a].o - 1) * 100); let pk = 0, dd = 0; for (let i = 80; i < bars.length; i++) { if (bars[i].c > pk) pk = bars[i].c; dd = Math.max(dd, (pk - bars[i].c) / pk); }
+  out.split = bars[cut].d; out.bench = { ret: bh(80, bars.length - 1), maxDD: r2(dd * 100), is: bh(80, cut - 1), oos: bh(cut, bars.length - 1) };
+  for (const dir of (id === '0050' ? ['long'] : ['long', 'both'])) { const full = simpleRun(bars, dir, cost), a = simpleRun(bars.slice(0, cut), dir, cost), z = simpleRun(bars, dir, cost, cut), ys = Object.keys(full.years);
+    out.variants.push({ dir, official: dir === official, ret: full.ret, maxDD: full.maxDD, trades: full.trades, win: full.win, is: a.ret, oos: z.ret, posY: ys.filter(y => full.years[y] > 0).length, nY: ys.length, years: full.years }); }
+  return out;
+}
+const toBars = rows => (rows || []).map(k => ({ t: k[0], d: ymdOf(k[0] * 1000), o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] || 0 }));
+/* BTC 日 K：幣安公開行情，一次最多 1000 根，從 2017 年接續往後抓；之後每天只補新的 */
+async function fetchBtcDaily(opt) {
+  const f = opt.fetch || fetch, H = opt.hist && opt.hist.BTCUSDT ? opt.hist : { BTCUSDT: [] }, rows = H.BTCUSDT, now = opt.now || Date.now();
+  let start = rows.length ? rows[rows.length - 1][0] * 1000 : Date.UTC(2017, 7, 1);
+  for (let k = 0; k < 6; k++) { const r = await f('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=1000&startTime=' + start, { headers: { 'User-Agent': UA } }); if (!r.ok) throw new Error('幣安 HTTP ' + r.status);
+    const j = await r.json(); if (!Array.isArray(j) || !j.length) break;
+    for (const x of j) { const t = Math.floor(x[0] / 1000), row = [t, +x[1], +x[2], +x[3], +x[4], Math.round(+x[5])]; if (x[6] > now) continue; /* 還沒收完的那根不存 */ if (rows.length && rows[rows.length - 1][0] === t) rows[rows.length - 1] = row; else if (!rows.length || t > rows[rows.length - 1][0]) rows.push(row); }
+    if (j.length < 1000) break; start = j[j.length - 1][0] + 86400e3; await sleep(400 * (opt.gap == null ? 1 : opt.gap)); }
+  H.built = now; return H;
+}
+module.exports = { VARIANTS, OFFICIAL, GENERIC_OFFICIAL, fetchChips, prepare, conds, ruleSig, run, study, verdict, simpleRun, verdictGeneric, studyGeneric, fetchBtcDaily, toBars };
 
 if (require.main === module) {
   const hp = process.argv[3] || 'data/histC.json'; let H = null; try { H = JSON.parse(fs.readFileSync(hp, 'utf8')); } catch (e) {}
   if (process.argv[2] !== 'fetch') { console.error('用法：node engine/rules.js fetch <histC.json>'); process.exit(1); }
-  fetchChips({ hist: H }).then(R => { fs.writeFileSync(hp, JSON.stringify(R));
+  const xp = require('path').join(require('path').dirname(hp), 'histX.json'); let HX = null; try { HX = JSON.parse(fs.readFileSync(xp, 'utf8')); } catch (e) {}
+  fetchBtcDaily({ hist: HX }).then(X2 => { fs.writeFileSync(xp, JSON.stringify(X2)); console.log('BTC 日 K', X2.BTCUSDT.length, '根'); }).catch(e => console.error('BTC 日 K 抓取失敗（不影響其他工作）：', e.message))
+  .then(() => fetchChips({ hist: H })).then(R => { fs.writeFileSync(hp, JSON.stringify(R));
     console.log('法人期貨', Object.keys(R.inst).length, '天、Put/Call 比', Object.keys(R.pcr).length, '天；本次查詢', R.fetched, '次', R.partial ? '（時間用完，下次接著補）' : '', R.errors.length ? '；失敗 ' + R.errors.join('、') : ''); })
     .catch(e => { console.error('籌碼回補失敗（不影響其他工作）：', e.message); });
 }

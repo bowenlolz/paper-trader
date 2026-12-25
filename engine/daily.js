@@ -215,7 +215,10 @@ if (require.main === module) {
       if (!H) throw new Error('找不到 ' + hp);
       const cfg = JSON.parse(fs.readFileSync(process.argv[5] || 'config.json', 'utf8')), R = study(H, cfg);
       /* Claude 判斷規則的回測（含法人籌碼）；籌碼檔不存在或失敗都不影響上面的結果 */
-      try { let HC = null; try { HC = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(hp), 'histC.json'), 'utf8')); } catch (e) {} R.rules = require('./rules.js').study(H, HC, cfg); console.log('規則回測', R.rules.variants.map(v => v.key + '/' + v.dir + ' ' + v.ret + '%').join('、')); } catch (e) { console.log('規則回測失敗：' + e.message); }
+      try { let HC = null; try { HC = JSON.parse(fs.readFileSync(require('path').join(require('path').dirname(hp), 'histC.json'), 'utf8')); } catch (e) {} const RU = require('./rules.js'), dir0 = require('path').dirname(hp); R.rules = RU.study(H, HC, cfg);
+        /* BTC 與 0050 的價格規則：BTC 用幣安日 K（多年），0050 用引擎已累積的日 K（不到一年半就只給目前判定） */
+        R.rulesX = {}; try { const HX = JSON.parse(fs.readFileSync(dir0 + '/histX.json', 'utf8')); R.rulesX.BTCUSDT = RU.studyGeneric(RU.toBars(HX.BTCUSDT), 'BTCUSDT', 0.0012); } catch (e) {}
+        try { const ST = JSON.parse(fs.readFileSync(dir0 + '/state.json', 'utf8')), b = (ST.bars && ST.bars['0050']) || []; if (b.length > 1 && b[b.length - 1].t - b[b.length - 2].t >= 86400) R.rulesX['0050'] = RU.studyGeneric(RU.toBars(b.map(x => [x.t, x.o, x.h, x.l, x.c])), '0050', 0.003); } catch (e) {} console.log('規則回測', R.rules.variants.map(v => v.key + '/' + v.dir + ' ' + v.ret + '%').join('、')); } catch (e) { console.log('規則回測失敗：' + e.message); }
       fs.writeFileSync(process.argv[4] || 'data/daily.json', JSON.stringify(R));
       console.log(R.from, '→', R.to, R.days, '天；抱著不動', R.bench.ret + '%（回撤 ' + R.bench.maxDD + '%）');
       R.rank.slice(0, 8).forEach(r => console.log(r.rank, r.label, r.dir, r.stop, r.ret + '%', '回撤 ' + r.maxDD + '%', '前段 ' + r.is + '%', '後段 ' + r.oos + '%', r.ok ? '通過' : ''));

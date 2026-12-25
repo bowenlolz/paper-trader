@@ -33,12 +33,12 @@ jobs:
       - name: 存回結果
         run: |
           # 下載要好幾分鐘，這段時間自動交易照常寫入 data 分支，所以只把這兩個檔案疊到最新版本上再推送
-          mkdir -p /tmp/keep && cp data-out/histD.json data-out/daily.json /tmp/keep/ && { cp data-out/histC.json /tmp/keep/ 2>/dev/null || true; }
+          mkdir -p /tmp/keep && cp data-out/histD.json data-out/daily.json /tmp/keep/ && { cp data-out/histC.json data-out/histX.json /tmp/keep/ 2>/dev/null || true; }
           cd data-out
           for i in 1 2 3 4 5; do
             git fetch --quiet --depth 1 origin data && git reset --quiet --hard FETCH_HEAD
             cp /tmp/keep/*.json .
-            git add histD.json daily.json; [ -f histC.json ] && git add histC.json
+            git add histD.json daily.json; [ -f histC.json ] && git add histC.json; [ -f histX.json ] && git add histX.json
             git -c user.name="paper-trader" -c user.email="actions@users.noreply.github.com" commit --quiet -m "daily $(date -u +%FT%TZ)" || exit 0
             if git push --quiet origin data; then echo "已存回 data 分支"; exit 0; fi
             sleep $((i * 7))
