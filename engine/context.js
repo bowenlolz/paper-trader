@@ -89,14 +89,20 @@ async function collect(opt) {
   /* 每日資料：收盤後（14:40 起）每 30 分鐘試一次，直到當天的都到齊；平常每 12 小時確認一次 */
   const lastOf = o => Object.keys(o || {}).sort().pop() || '';
   const want = weekday && hm >= 14 * 60 + 40 ? today : null;
-  const stale = want && (lastOf(C.inst) < want || lastOf(C.pcr) < want || lastOf(C.spot) < want || !C.breadth || C.breadth.d < want);
-  const since = now - (C.dailyCheck || 0);
-  /* 上次有來源失敗的話，10 分鐘後就重試 */
-  const failed = Object.keys(C.dailyErr || C.errors || {}).some(k => k !== 'rt') || !C.hol || !Object.keys(C.inst || {}).length || !Object.keys(C.pcr || {}).length || !Object.keys(C.spot || {}).length;
-  if (!C.dailyCheck || (stale && since > 30 * 60000) || (failed && since > 10 * 60000) || since > 12 * 3600e3) {
-    C.dailyCheck = now; changed = true; C.dailyErr = {}; const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
+  /* 各來源分開判斷要不要抓，避免一個來源失敗就把全部重抓一輪：
+     連續失敗的來源依次數拉長間隔（10 分、30 分、1 小時、3 小時、6 小時）；缺當天資料的每 30 分鐘試一次；其餘每 12 小時確認一次 */
+  const has = o => Object.keys(o || {}).length > 0, BACK = [10, 30, 60, 180, 360];
+  const F = C.fail = C.fail || {}, TR = C.tried = C.tried || {}; C.dailyErr = C.dailyErr || {};
+  const need = { pcr: !has(C.pcr) || (want && lastOf(C.pcr) < want), inst: !has(C.inst) || (want && lastOf(C.inst) < want), spot: !has(C.spot) || (want && lastOf(C.spot) < want),
+    turnover: !(C.turnover || []).length || (want && lastOf(C.spot) < want), breadth: !C.breadth || (want && C.breadth.d < want), holidays: true };
+  const due = name => F[name] ? now >= F[name].next : now - (TR[name] || 0) > (need[name] ? 30 * 60000 : 12 * 3600e3);
+  {
+    const from = new Date(T.getTime() - 16 * 86400e3), q = d => encodeURIComponent(d.toISOString().slice(0, 10).replace(/-/g, '/'));
     const range = 'queryStartDate=' + q(from) + '&queryEndDate=' + q(T), keep = (o, n) => { const ks = Object.keys(o).sort(); ks.slice(0, Math.max(0, ks.length - n)).forEach(k => delete o[k]); };
-    const step = async (name, fn) => { try { const before = JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]); await fn(); if (JSON.stringify([C.inst, C.pcr, C.spot, C.breadth, C.turnover]) !== before) changed = true; } catch (e) { C.dailyErr[name] = /abort/i.test(String(e.message)) ? '連線逾時' : String(e.message || e); } await sleep(3000 * gap); };
+    const step = async (name, fn) => { if (!due(name)) return; TR[name] = now; C.dailyCheck = now; changed = true;
+      try { await fn(); delete F[name]; delete C.dailyErr[name]; }
+      catch (e) { const n = ((F[name] && F[name].n) || 0) + 1; F[name] = { n, next: now + BACK[Math.min(n, BACK.length) - 1] * 60000 }; C.dailyErr[name] = /abort/i.test(String(e.message)) ? '連線逾時' : String(e.message || e); }
+      await sleep(3000 * gap); };
     await step('pcr', async () => { Object.assign(C.pcr, parsePcr(await big5(await get(f, 'https://www.taifex.com.tw/cht/3/pcRatioDown', form('https://www.taifex.com.tw/cht/3/pcRatio', range))))); keep(C.pcr, 10); });
     /* 期交所這支查詢的結束日期不能晚於最新一筆資料的日期（假日或當天還沒公布時會回錯誤頁），所以先抓 Put/Call 比（同一天公布）得知最新資料日，再從那天往前試 */
     await step('inst', async () => { let got = null;

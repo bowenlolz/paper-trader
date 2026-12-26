@@ -529,6 +529,71 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     assert.strictEqual(pv.trades, g.trades, 'trades 不一致');
     assert.strictEqual(pv.maxDD, g.maxDD, 'maxDD 不一致');
   });
+  await test('修正：行情讀取失敗時不用舊報價成交（期貨與加密貨幣），恢復後才執行', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = futCfg({ type: 'ai', dir: 'both', sl: 0, tp: 0, trail: 0 });
+    let S = null; for (let i = 0; i < 6; i++) { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now }); w.now += 300000; }
+    assert(S.q.TMF.live, '測試前提：正常時報價是即時的');
+    const bad = async (url, o) => { if (/taifex/.test(url)) return { ok: false, status: 403, json: async () => ({}), text: async () => '' }; return w.fetch(url, o); };
+    const d = { id: 'q1', ts: w.now - 60000, symbol: 'TMF', action: 'long', sl: 120, reason: '行情中斷時送出' };
+    S = await runOnce({ fetch: bad, config: c, state: S, now: w.now, decision: { items: [d] } });
+    assert(/行情讀取失敗/.test(S.errors.TMF || '')); assert.strictEqual(S.q.TMF.live, false, '讀取失敗後舊報價不應再視為即時');
+    assert.strictEqual(S.acct.fut.trades.length, 0, '不應用舊報價成交'); assert.notStrictEqual(S.sym.TMF.aiId, 'q1', '決定應保留到下次再試');
+    w.now += 300000; S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now, decision: { items: [d] } });
+    assert.strictEqual(S.acct.fut.pos.TMF.qty, 1, '行情恢復後應照決定進場');
+    /* 加密貨幣：兩個行情主機都失敗時，決定與手動指令都不成交 */
+    const w2 = world(); w2.now = Date.UTC(2026, 11, 8, 2, 1); const c2 = baseCfg(); c2.tf = '15m'; delete c2.paused; c2.risk = { maxDrawdownPct: 0, cooldownHours: 24 };
+    c2.symbols = [{ market: 'crypto', id: 'BTCUSDT', on: true, type: 'ai', dir: 'both', pct: 25 }];
+    let S2 = null; for (let i = 0; i < 2; i++) { S2 = await runOnce({ fetch: w2.fetch, config: JSON.parse(JSON.stringify(c2)), state: S2, now: w2.now }); w2.now += 60000; }
+    assert(S2.q.BTCUSDT && S2.q.BTCUSDT.last != null, '測試前提：已有上一次的報價');
+    const down = async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+    const c3 = JSON.parse(JSON.stringify(c2)); c3.commands = [{ id: 'cmd_x1', market: 'crypto', symbol: 'BTCUSDT', action: 'buy', ts: w2.now }];
+    S2 = await runOnce({ fetch: down, config: c3, state: S2, now: w2.now, decision: { items: [{ id: 'q2', ts: w2.now - 1000, symbol: 'BTCUSDT', action: 'long', sl: 2, reason: '行情中斷' }] } });
+    assert.strictEqual(S2.acct.crypto.trades.length, 0, '加密貨幣行情讀取失敗時不應成交'); assert(!(S2.doneCmds || []).includes('cmd_x1'), '手動指令應保留到有報價時再執行');
+  });
+  await test('修正：持倉時的 hold 只更新有給的欄位，不會把停損清掉；休市時的 hold 也會被記錄', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 0); const c = futCfg({ type: 'ai', dir: 'both', sl: 0, tp: 0, trail: 0 });
+    let S = null; const run = async dec => { S = await runOnce({ fetch: w.fetch, config: c, state: S, now: w.now, decision: dec ? { items: [dec] } : null }); w.now += 300000; return S; };
+    for (let i = 0; i < 6; i++) await run(null);
+    await run({ id: 'h1', ts: w.now - 60000, symbol: 'TMF', action: 'long', sl: 400, trail: 500, reason: '進場' }); assert.strictEqual(S.acct.fut.pos.TMF.qty, 1);
+    await run({ id: 'h2', ts: w.now - 60000, symbol: 'TMF', action: 'hold', tp: 900, reason: '只加停利' });
+    assert.deepStrictEqual(S.sym.TMF.aiRisk, { sl: 400, tp: 900, trail: 500 }, '停損與移動停利應沿用原值');
+    await run({ id: 'h3', ts: w.now - 60000, symbol: 'TMF', action: 'hold', sl: 300, reason: '只改停損' });
+    assert.deepStrictEqual(S.sym.TMF.aiRisk, { sl: 300, tp: 900, trail: 500 }); assert.strictEqual(S.sym.TMF.ai.result, '續抱');
+    /* 沒有原停損時，只給停利的 hold 不套用（否則部位會變成沒有停損） */
+    delete S.sym.TMF.aiRisk; await run({ id: 'h4', ts: w.now - 60000, symbol: 'TMF', action: 'hold', tp: 900, reason: '沒有停損' });
+    assert(!S.sym.TMF.aiRisk, '不應寫入沒有停損的設定'); assert(/未套用/.test(S.sym.TMF.ai.result));
+    /* 行情讀取失敗時，hold 仍然記成已處理，不會等到逾時作廢 */
+    const bad = async (url, o) => { if (/taifex/.test(url)) return { ok: false, status: 403, json: async () => ({}), text: async () => '' }; return w.fetch(url, o); };
+    S = await runOnce({ fetch: bad, config: c, state: S, now: w.now, decision: { items: [{ id: 'h5', ts: w.now - 60000, symbol: 'TMF', action: 'hold', reason: '沒有報價' }] } });
+    assert.strictEqual(S.sym.TMF.aiId, 'h5'); assert.strictEqual(S.sym.TMF.ai.result, '續抱');
+  });
+  await test('修正：盤面摘要只重試失敗的來源，連續失敗時拉長間隔', async () => {
+    const X = require('../engine/context.js');
+    const mis = { msgArray: [{ c: 't00', n: '發行量加權股價指數', z: '38437.38', y: '38267.23', o: '39030.44', h: '39409.04', l: '38131.29', d: '20261218', tlong: String(Date.UTC(2026, 11, 18, 2, 30)) }] };
+    const spotJ = { stat: 'OK', date: '20261218', data: [['自營商(自行買賣)', '1', '1', '2,938,250,823'], ['自營商(避險)', '1', '1', '-1,156,898,395'], ['投信', '1', '1', '-1,082,472,535'], ['外資及陸資(不含外資自營商)', '1', '1', '20,770,858,207'], ['外資自營商', '0', '0', '0'], ['合計', '1', '1', '21,469,738,100']] };
+    const brJ = { stat: 'OK', date: '20261218', tables: [{}, { title: '漲跌證券數合計', data: [['上漲(漲停)', '7,216(90)', '600(28)'], ['下跌(跌停)', '5,140(106)', '411(2)'], ['持平', '939', '69']] }] };
+    const toJ = { stat: 'OK', data: [['115/12/18', '12,910,292,120', '1,059,704,025,774', '4,499,221', '38,437.38', '170.15']] };
+    let calls = []; const f = async url => { calls.push(url); if (/taifex/.test(url)) return { ok: false, status: 403 };
+      const j = /mis\.twse/.test(url) ? mis : /BFI82U/.test(url) ? spotJ : /MI_INDEX/.test(url) ? brJ : toJ; return { ok: true, json: async () => j }; };
+    const daily = () => calls.filter(u => !/mis\.twse/.test(u)), tfx = () => calls.filter(u => /taifex/.test(u)).length;
+    const t0 = Date.UTC(2026, 11, 18, 17, 0); // 週六凌晨（台北），休市
+    let r = await X.collect({ fetch: f, now: t0, gap: 0, state: {} });
+    assert(r.ctx.errors.pcr && r.ctx.errors.inst && tfx() >= 2, '第一次：期交所兩個來源都失敗'); assert.strictEqual(r.ctx.fail.pcr.n, 1);
+    /* 11 分鐘後：只重試期交所，證交所的來源不重抓 */
+    calls = []; r = await X.collect({ fetch: f, now: t0 + 11 * 60000, gap: 0, prev: r.ctx, state: {} });
+    assert(tfx() >= 2, '失敗的來源 10 分鐘後應重試'); assert.strictEqual(daily().filter(u => /twse/.test(u)).length, 0, '成功的來源不應跟著重抓'); assert.strictEqual(r.ctx.fail.pcr.n, 2);
+    /* 再過 11 分鐘：第二次失敗後間隔拉長到 30 分鐘，不應重試 */
+    calls = []; r = await X.collect({ fetch: f, now: t0 + 22 * 60000, gap: 0, prev: r.ctx, state: {} });
+    assert.strictEqual(daily().length, 0, '間隔未到不應重試'); assert(r.ctx.errors.pcr, '錯誤訊息要保留到成功為止');
+    /* 連續失敗多次後，間隔上限 6 小時 */
+    let t = t0 + 22 * 60000; for (let i = 0; i < 6; i++) { t = r.ctx.fail.pcr.next + 1000; r = await X.collect({ fetch: f, now: t, gap: 0, prev: r.ctx, state: {} }); }
+    assert.strictEqual(r.ctx.fail.pcr.next - t, 360 * 60000, '間隔上限應為 6 小時');
+    /* 來源恢復後清掉失敗紀錄 */
+    const pcrCsv = '日期,賣權成交量,買權成交量,買賣權成交量比率%,賣權未平倉量,買權未平倉量,買賣權未平倉量比率%\r\n2026/12/18,406742,456156,89.17,30645,80626,38.01,\r\n';
+    const ok = async url => { if (/pcRatio/.test(url)) return { ok: true, arrayBuffer: async () => Buffer.from(pcrCsv, 'latin1').buffer, text: async () => pcrCsv }; return f(url); };
+    r = await X.collect({ fetch: ok, now: r.ctx.fail.pcr.next + 1000, gap: 0, prev: r.ctx, state: {} });
+    if (!r.ctx.errors.pcr) assert(!r.ctx.fail.pcr, '成功後應清掉失敗紀錄');
+  });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
 })();

@@ -628,7 +628,9 @@ async function load(manual){
     }
   }catch(e){ if(!C){ C={symbols:[]}; E={symbols:[]}; renderCfg(); } }
   const srcs=[];
-  const qs=new URLSearchParams(location.search).get('src'); if(qs) srcs.push(qs);
+  /* ?src= 只接受同一個網站，或這個 repo 在 raw.githubusercontent.com 上的檔案；其他網址一律忽略，避免別人給的連結載入外部資料 */
+  const qs=new URLSearchParams(location.search).get('src');
+  if(qs){ try{ const u=new URL(qs,location.href); if(u.origin===location.origin||(gh&&u.origin==='https://raw.githubusercontent.com'&&u.pathname.toLowerCase().indexOf(('/'+gh.owner+'/'+gh.repo+'/').toLowerCase())===0)) srcs.push(u.href); }catch(e){} }
   if(gh) srcs.push('https://raw.githubusercontent.com/'+gh.owner+'/'+gh.repo+'/data/state.json?t='+Date.now());
   srcs.push('data/state.json?t='+Date.now());
   let ok=false;
@@ -1014,8 +1016,12 @@ function renderCfg(){
 function markDirty(){ cfgDirty=true; const e=$('#cfgstate'); if(e) e.textContent='有未儲存變更'; const dd=$('#dirtyDot'); if(dd) dd.style.display='inline-block'; }
 
 /* ===== 儲存設定與手動指令寫入 config.json ===== */
-async function saveCfg(obj, commitMsg){
-  const only=!!obj; obj=obj||E;
+/* 一律以 main 上最新的設定檔為基底：
+   手動指令、暫停／恢復傳入函式，只改那一個欄位；
+   編輯器儲存時保留線上的 paused、commands、aiSince、aiSinceBy，其他設定若在別處被改過會先詢問 */
+const CFG_KEEP=['paused','commands','aiSince','aiSinceBy'];
+async function saveCfg(mut, commitMsg){
+  const only=typeof mut==='function'; let obj;
   if(!gh){ toast('這個頁面不是從 GitHub Pages 開啟，無法寫回 GitHub'); return false; }
   const tok=getTok();
   if(!tok){ const dlg=$('#accDialog'); if(dlg&&dlg.showModal) dlg.showModal(); toast('請先登入帳號或設定 GitHub 權杖'); return false; }
@@ -1025,12 +1031,22 @@ async function saveCfg(obj, commitMsg){
     const cur=await fetch(api+'?ref=main&t='+Date.now(),{headers:hd,cache:'no-store'});
     if(cur.status===401) throw new Error('權杖無效或已過期');
     if(!cur.ok) throw new Error('讀不到設定檔（HTTP '+cur.status+'）');
-    const sha=(await cur.json()).sha, text=JSON.stringify(obj,null,2)+'\n', bytes=new TextEncoder().encode(text); let bin=''; bytes.forEach(b=>{bin+=String.fromCharCode(b);});
+    const curJ=await cur.json(), sha=curJ.sha; let remote;
+    try{ remote=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(curJ.content||'').replace(/\s/g,'')),c=>c.charCodeAt(0)))); }catch(e){ remote=null; }
+    if(!remote||!Array.isArray(remote.symbols)) throw new Error('讀不到線上的設定檔內容，沒有儲存');
+    if(only) obj=mut(remote);
+    else{
+      const strip=o=>{ const x=JSON.parse(JSON.stringify(o||{})); CFG_KEEP.forEach(k=>{ delete x[k]; }); return JSON.stringify(x); };
+      if(C&&strip(remote)!==strip(C)&&!confirm('這個頁面載入之後，設定檔在別處被改過（其他裝置或程式）。\n按「確定」用你現在畫面上的設定覆蓋；按「取消」不儲存，重新整理後再改。')){ if(btn){ btn.disabled=false; btn.textContent='儲存設定'; } return false; }
+      obj=JSON.parse(JSON.stringify(E)); CFG_KEEP.forEach(k=>{ if(k in remote) obj[k]=remote[k]; else delete obj[k]; });
+    }
+    const text=JSON.stringify(obj,null,2)+'\n', bytes=new TextEncoder().encode(text); let bin=''; bytes.forEach(b=>{bin+=String.fromCharCode(b);});
     const r=await fetch(api,{method:'PUT',headers:hd,body:JSON.stringify({message:commitMsg||'從看盤頁更新自動操盤設定',content:btoa(bin),sha:sha,branch:'main'})});
     if(r.status===403||r.status===404) throw new Error('權杖沒有寫入權限，請把 Contents 設為 Read and write');
     if(!r.ok) throw new Error('儲存失敗（HTTP '+r.status+'）');
     C=JSON.parse(text);
-    if(!only){ cfgDirty=false; const dd=$('#dirtyDot'); if(dd) dd.style.display='none'; renderCfg(); if(S) render(); toast('已儲存，引擎會立刻執行並套用新設定'); }
+    if(only){ if(!cfgDirty||!E){ E=JSON.parse(JSON.stringify(C)); renderCfg(); } else CFG_KEEP.forEach(k=>{ if(k in C) E[k]=JSON.parse(JSON.stringify(C[k])); else delete E[k]; }); }
+    if(!only){ E=JSON.parse(JSON.stringify(C)); cfgDirty=false; const dd=$('#dirtyDot'); if(dd) dd.style.display='none'; renderCfg(); if(S) render(); toast('已儲存，引擎會立刻執行並套用新設定'); }
     commitsLoaded=false;
     return true;
   }catch(e){ toast(String(e.message||e)); if(btn){ btn.disabled=false; btn.textContent='儲存設定'; } return false; }
@@ -1038,13 +1054,11 @@ async function saveCfg(obj, commitMsg){
 
 async function queueManualCmd(action, m, id){
   if(!C) return;
-  const obj=JSON.parse(JSON.stringify(C));
   const done=new Set((S&&S.doneCmds)||[]);
-  obj.commands=(obj.commands||[]).filter(x=>x&&!done.has(x.id)&&(!x.ts||Date.now()-x.ts<24*3600e3));
-  obj.commands.push({id:'cmd_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,6), market:m, symbol:id, action, ts:Date.now()});
+  const cmd={id:'cmd_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,6), market:m, symbol:id, action, ts:Date.now()};
   const actName={buy:'買進',sell:'賣出',close:'平倉'}[action]||action;
-  const ok=await saveCfg(obj,'手動指令：'+actName+' '+id);
-  if(ok){ E.commands=obj.commands; render(); toast('已送出「'+actName+' '+nameOf(m,id)+'」指令，引擎約 1 分鐘內執行'); }
+  const ok=await saveCfg(o=>{ o.commands=(o.commands||[]).filter(x=>x&&!done.has(x.id)&&(!x.ts||Date.now()-x.ts<24*3600e3)); o.commands.push(cmd); return o; },'手動指令：'+actName+' '+id);
+  if(ok){ render(); toast('已送出「'+actName+' '+nameOf(m,id)+'」指令，引擎約 1 分鐘內執行'); }
 }
 
 /* ===== 前端即時「試算回測」對比目前線上設定 ===== */
@@ -1220,9 +1234,9 @@ function renderPause(){
   bar.style.display=''; bar.innerHTML='已緊急暫停：所有自動交易停止'+(S&&S.paused?(left?'，還有 '+left+' 個部位等開盤後平倉。':'，沒有未平倉部位。'):'，引擎下一次執行時生效。')+' <button type="button" class="btn sm" id="resume">恢復自動交易</button>';
 }
 async function setPaused(v){
-  if(!C) return; const obj=JSON.parse(JSON.stringify(C)); if(v) obj.paused=true; else delete obj.paused;
-  const ok=await saveCfg(obj,v?'緊急暫停自動交易':'恢復自動交易');
-  if(ok){ if(v) E.paused=true; else delete E.paused; renderPause(); renderCfg(); updateHeartbeat(); toast(v?'已送出緊急暫停，引擎約一分鐘內平倉並停止交易':'已恢復，下一次執行開始照常交易'); }
+  if(!C) return;
+  const ok=await saveCfg(o=>{ if(v) o.paused=true; else delete o.paused; return o; },v?'緊急暫停自動交易':'恢復自動交易');
+  if(ok){ renderPause(); renderCfg(); updateHeartbeat(); toast(v?'已送出緊急暫停，引擎約一分鐘內平倉並停止交易':'已恢復，下一次執行開始照常交易'); }
 }
 
 function spark(curve){ if(!curve||curve.length<2) return ''; let hi=Math.max.apply(null,curve.concat([0])),lo=Math.min.apply(null,curve.concat([0])); if(hi===lo){hi+=1;lo-=1;} const W=220,H=44,x=i=>i/(curve.length-1)*W,y=v=>3+(hi-v)/(hi-lo)*(H-6); const c=curve[curve.length-1]>=0?'var(--up)':'var(--dn)';
@@ -1244,7 +1258,7 @@ function renderCX(){
     h+='<div class="tablebox"><table><thead><tr><th>日期</th><th>外資台指期淨未平倉（口）</th><th>日增減</th><th>投信台指期</th><th>Put/Call 未平倉比</th><th>外資現貨（億）</th><th>投信現貨（億）</th><th>成交值（億）</th><th>加權漲跌</th></tr></thead><tbody>'+
       ds.slice().reverse().map(d=>{ const i=(CX.inst||{})[d]||{}, pi=all.indexOf(d)>0?CX.inst[all[all.indexOf(d)-1]]:null, p=(CX.pcr||{})[d], sp=(CX.spot||{})[d]||{}, t=tv[d]||{};
         return '<tr><td>'+md(d)+'</td>'+td(i.f)+td(pi&&i.f!=null&&pi.f!=null?i.f-pi.f:null)+td(i.t)+'<td class="num">'+(p?nf(p.oi,1)+'%':'—')+'</td>'+td(sp.f,1)+td(sp.t,1)+'<td class="num">'+(t.val?nf(t.val,0):'—')+'</td>'+td(t.chg,0)+'</tr>'; }).join('')+'</tbody></table></div>'; }
-  const b=CX.breadth; if(b) h+='<div style="margin-top:8px;font-size:13px">漲跌家數（'+md(b.d)+'）：上漲 <b class="'+cls(1)+'">'+b.up+'</b>（漲停 '+b.upLimit+'）・下跌 <b class="'+cls(-1)+'">'+b.down+'</b>（跌停 '+b.downLimit+'）・持平 '+b.flat+'</div>';
+  const b=CX.breadth; if(b) h+='<div style="margin-top:8px;font-size:13px">漲跌家數（'+md(b.d)+'）：上漲 <b class="'+cls(1)+'">'+esc(b.up)+'</b>（漲停 '+esc(b.upLimit)+'）・下跌 <b class="'+cls(-1)+'">'+esc(b.down)+'</b>（跌停 '+esc(b.downLimit)+'）・持平 '+esc(b.flat)+'</div>';
   const er=Object.keys(CX.errors||{}); h+='<div class="hint">即時部分來自證交所基本市況報導，開盤時每 5 分鐘更新；法人與選擇權資料來自期交所、證交所，收盤後才公布。淨未平倉為正代表淨多單。'+(er.length?'這次有部分來源沒抓到，顯示的是較早的資料。':'')+'</div>';
   box.innerHTML=h;
 }
@@ -1302,9 +1316,9 @@ function renderDaily(){
   const B=DY.bench, A=DY.all, n=A.n;
   $('#dymeta').textContent=dd(DY.from)+' 到 '+dd(DY.to)+'・'+nf(DY.days,0)+' 個交易日・'+dtFmt.format(DY.updated)+' 計算';
   const top=DY.rank.filter(r=>!r.cur).slice(0,10), curs=DY.rank.filter(r=>r.cur);
-  const line=(r,tag)=>'<tr><td style="white-space:normal">'+esc(r.label)+(tag||'')+(r.maxDD>=100?' <span class="tag warn">賠光本金</span>':r.bust?' <span class="tag warn">保證金不足</span>':'')+'</td><td>'+(r.dir==='both'?'多空都做':'只做多')+'</td><td>'+(stopS[r.stop]||r.stop)+'</td>'+pc(r.ret)+pc(r.maxDD,true)+pc(r.is)+pc(r.oos)+'<td class="num">'+r.trades+'</td><td class="num">'+(r.win==null?'—':r.win+'%')+'</td><td class="num '+cls(r.dir==='both'?r.short:0)+'">'+(r.dir==='both'?money(r.short):'—')+'</td><td class="num">'+r.posY+' / '+r.nY+'</td></tr>';
+  const line=(r,tag)=>'<tr><td style="white-space:normal">'+esc(r.label)+(tag||'')+(r.maxDD>=100?' <span class="tag warn">賠光本金</span>':r.bust?' <span class="tag warn">保證金不足</span>':'')+'</td><td>'+(r.dir==='both'?'多空都做':'只做多')+'</td><td>'+esc(stopS[r.stop]||r.stop)+'</td>'+pc(r.ret)+pc(r.maxDD,true)+pc(r.is)+pc(r.oos)+'<td class="num">'+esc(r.trades)+'</td><td class="num">'+(r.win==null?'—':esc(r.win)+'%')+'</td><td class="num '+cls(r.dir==='both'?r.short:0)+'">'+(r.dir==='both'?money(r.short):'—')+'</td><td class="num">'+esc(r.posY)+' / '+esc(r.nY)+'</td></tr>';
   const ys=Object.keys(B.years).sort(), yrows=[{label:'買進抱著不動',years:B.years}].concat(top.slice(0,3).map(r=>({label:r.label+'（'+(r.dir==='both'?'多空':'做多')+'、停損'+(stopS[r.stop]||'')+'）',years:r.years})),curs.slice(0,1).map(r=>({label:'目前使用的訊號：'+r.label+'（'+(r.dir==='both'?'多空':'做多')+'、停損'+(stopS[r.stop]||'')+'）',years:r.years})));
-  box.innerHTML='<div class="hint" style="margin:4px 0 10px">用'+esc((DY.src&&DY.src.fut)||'期交所官方日線')+'，以 1 口'+esc(DY.name)+'、本金 NT$ '+nf(DY.init,0)+' 計算。每天收盤判斷訊號，隔天開盤價成交；含手續費每口 '+DY.cost.fee+' 元、期交稅、滑價 '+DY.cost.slip+' 點與每月換月成本。同期間期貨近月從 '+nf(DY.first,0)+' 到 '+nf(DY.last,0)+' 點。</div>'+
+  box.innerHTML='<div class="hint" style="margin:4px 0 10px">用'+esc((DY.src&&DY.src.fut)||'期交所官方日線')+'，以 1 口'+esc(DY.name)+'、本金 NT$ '+nf(DY.init,0)+' 計算。每天收盤判斷訊號，隔天開盤價成交；含手續費每口 '+esc(DY.cost.fee)+' 元、期交稅、滑價 '+esc(DY.cost.slip)+' 點與每月換月成本。同期間期貨近月從 '+nf(DY.first,0)+' 到 '+nf(DY.last,0)+' 點。</div>'+
     '<div style="display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:8px 0"><b>'+n+' 種組合的整體結果</b>'+spark(B.curve)+'<span class="muted" style="font-size:12px">曲線為買進抱著不動</span></div>'+
     '<div class="tablebox"><table><thead><tr><th>項目</th><th>數量</th><th class="l">說明</th></tr></thead><tbody>'+
     '<tr><td>全期間賺錢</td><td class="num">'+A.pos+' / '+n+'</td><td style="white-space:normal" class="muted">這十年指數大漲，偏多的做法大多賺錢</td></tr>'+
@@ -1367,9 +1381,9 @@ function renderBT(){
         if(!r.sens||!r.sens.length) return '</tbody></table></div>';
         const all=[]; r.sens.forEach(p=>p.rows.forEach(x=>all.push(x.ret))); const pos=all.filter(x=>x>0).length;
         return '</tbody></table></div><div style="margin:10px 0 4px;font-size:13px"><b>參數敏感度</b> <span class="muted">每次只改一個參數，其餘不變；'+all.length+' 種調整中 '+pos+' 種仍然賺錢</span></div><div class="tablebox sticky-col"><table><thead><tr><th>參數</th><th colspan="5" class="l">調整後的帳戶報酬（藍框為目前設定）</th></tr></thead><tbody>'+
-          r.sens.map(p=>'<tr><td>'+p.label+'</td>'+p.rows.map(x=>{
+          r.sens.map(p=>'<tr><td>'+esc(p.label)+'</td>'+p.rows.map(x=>{
             const isC=x.v===p.cur;
-            return '<td class="num '+cls(x.ret)+(isC?' sens-cur':'')+'">'+x.v+p.unit+(isC?'<span class="curtag">目前</span>':'')+'<br>'+(x.ret>0?'+':'')+nf(x.ret,1)+'%</td>';
+            return '<td class="num '+cls(x.ret)+(isC?' sens-cur':'')+'">'+esc(x.v)+esc(p.unit)+(isC?'<span class="curtag">目前</span>':'')+'<br>'+(x.ret>0?'+':'')+nf(x.ret,1)+'%</td>';
           }).join('')+'<td colspan="'+(5-p.rows.length)+'"></td></tr>').join('');
       })()+
       '</tbody></table></div>';

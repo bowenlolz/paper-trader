@@ -303,6 +303,9 @@ async function runOnce(opt) {
       }
     }
   };
+  /* 這次執行行情讀取失敗的標的、以及確實拿到新 K 線的標的：成交只能用這次拿到的報價，不能沿用上一次留下的舊價 */
+  const failedNow = new Set(), quotedNow = new Set();
+  const fillable = (m, id) => { const qv = S.q[id]; return !!(qv && qv.last != null && !failedNow.has(id) && (m === 'crypto' ? quotedNow.has(id) : qv.live)); };
   for (const s of syms) {
     const m = s.market, id = s.id; const ss = S.sym[id] || (S.sym[id] = {});
     const symTf = TF[s.tf] ? s.tf : tf, symSec = TF[symTf];
@@ -412,7 +415,7 @@ async function runOnce(opt) {
         }
       }
       const L = bars[bars.length - 1];
-      S.q[id] = { last: L.c, ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * symSec * 1000 + 1500000 };
+      S.q[id] = { last: L.c, ref, t: (L.t + symSec) * 1000 > now ? now : (L.t + symSec) * 1000, name: spec(m, id).name, live: now - L.t * 1000 < 3 * symSec * 1000 + 1500000 }; quotedNow.add(id);
       S.bars[id] = bars.slice(-240).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
       if (m === 'tw') ss.series = bars.slice(-300).map(b => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 }));
       if (m === 'fut') {
@@ -424,8 +427,8 @@ async function runOnce(opt) {
       if (s.on && s.type === 'ai' && posOf(m, id) && S.q[id] && S.q[id].last != null && (m === 'crypto' || S.q[id].live)) { const px = S.q[id].last; riskBar(m, s, { t: nowSec - symSec, o: px, h: px, l: px, c: px }, ss, symSec); }
     } catch (e) {
       /* 期貨休市時（週末、兩盤之間）期交所的行情主機偶爾回錯誤：這時本來就不交易，不算行情異常也不發通知 */
-      if (m === 'fut' && !futSession(now)) { if (S.q[id]) S.q[id].live = false; }
-      else S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e);
+      failedNow.add(id); if (S.q[id]) S.q[id].live = false; // 讀取失敗：上一次留下的報價不再視為即時，避免之後用舊價成交
+      if (!(m === 'fut' && !futSession(now))) S.errors[id] = '行情讀取失敗：' + String((e && e.message) || e);
     }
   }
   /* 手動指令佇列（由看盤頁寫入 config.json 的 commands，執行一次後記進 S.doneCmds） */
@@ -436,7 +439,7 @@ async function runOnce(opt) {
     if (cmd.ts && now - cmd.ts > 24 * 3600e3) { doneSet.add(cmd.id); S.doneCmds.push(cmd.id); continue; }
     const cm = cmd.market, cid = cmd.symbol, qv = S.q[cid];
     if (!S.acct[cm] || (cm === 'fut' && !FUT[cid])) { doneSet.add(cmd.id); S.doneCmds.push(cmd.id); continue; }
-    const canFill = qv && qv.last != null && (cm === 'crypto' || qv.live);
+    const canFill = fillable(cm, cid);
     if (!canFill) continue;
     const p = posOf(cm, cid), sc = byId[cid] || Object.assign({ market: cm, id: cid }, DEF);
     if (cmd.action === 'close') {
@@ -461,13 +464,18 @@ async function runOnce(opt) {
     const done = res => { ss.aiId = d.id; ss.ai = { id: d.id, team: tv, ts: d.ts || null, action: d.action, sl: +d.sl || 0, tp: +d.tp || 0, trail: +d.trail || 0, reason: String(d.reason || '').slice(0, 400), result: res, at: now }; };
     const name = spec(m, s.id).name, qv = S.q[s.id], why = String(d.reason || '').replace(/\s+/g, ' ').slice(0, 60);
     if (!d.ts || now - d.ts > 30 * 60000) { done('逾時未執行'); ev(name + ' Claude 的判斷超過 30 分鐘沒有被執行，已作廢', m); continue; }
-    if (!(qv && qv.last != null && (m === 'crypto' || qv.live))) continue; // 休市或暫時沒有報價：下次再試，超過 30 分鐘作廢
     const p = posOf(m, s.id), qty = p ? p.qty : 0, want = d.action === 'long' ? 1 : d.action === 'short' ? -1 : 0;
     const mkAiRisk = x => { const r = { sl: +x.sl || 0, tp: +x.tp || 0, trail: +x.trail || 0 }; if (+x.trailAct > 0) r.trailAct = +x.trailAct; return r; };
+    /* 維持現狀不需要成交，休市或沒有報價時也照樣記錄。只更新有給的欄位，沒給的沿用原值；合併後沒有停損就不套用，維持原本的停損 */
     if (d.action === 'hold') {
-      if (qty && (+d.sl > 0 || +d.tp > 0 || +d.trail > 0)) ss.aiRisk = mkAiRisk(d);
+      if (qty && (+d.sl > 0 || +d.tp > 0 || +d.trail > 0)) {
+        const old = ss.aiRisk || {}, nu = mkAiRisk(d), mg = { sl: nu.sl > 0 ? nu.sl : +old.sl || 0, tp: nu.tp > 0 ? nu.tp : +old.tp || 0, trail: nu.trail > 0 ? nu.trail : +old.trail || 0 };
+        const ta = nu.trailAct > 0 ? nu.trailAct : +old.trailAct || 0; if (ta > 0) mg.trailAct = ta;
+        if (mg.sl > 0) ss.aiRisk = mg; else { done('續抱（沒有給停損，停利與移動停利未套用）'); continue; }
+      }
       done(qty ? '續抱' : '觀望'); continue;
     }
+    if (!fillable(m, s.id)) continue; // 休市或暫時沒有報價：下次再試，超過 30 分鐘作廢
     if (d.action !== 'long' && d.action !== 'short' && d.action !== 'flat') { done('無效的指令'); continue; }
     if (qty && Math.sign(qty) !== want) { if (!order(m, s.id, -Math.sign(qty), Math.abs(qty), qv.last, nowSec, 'Claude 判斷平倉｜' + why)) continue; }
     if (!want) { done(qty ? '已平倉' : '原本就沒有部位'); continue; }
