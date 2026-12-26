@@ -1,11 +1,13 @@
 name: 回補期貨歷史資料
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '20 22 * * 5'
+  # 每週自動回補先暫停（2026-12-26）：期交所從 12/25 起擋掉 GitHub 主機的連線，跑了只會失敗寄通知。
+  # 連線恢復後把下面兩行的 # 拿掉即可恢復；這段期間仍可在 Actions 頁面手動執行。
+  # schedule:
+  #   - cron: '20 22 * * 5'
   push:
     branches: [main]
-    paths: ['engine/backfill.js', '.github/workflows/backfill.yml']
+    paths: ['engine/backfill.js']
 permissions:
   contents: write
 concurrency:
