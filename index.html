@@ -899,7 +899,7 @@ function renderPositions(m){
     '<table><thead><tr><th>商品</th><th>'+(m==='fut'?'口數':'數量')+'</th><th>均價</th><th>現價</th><th>停損 / 移動停利</th><th>停利價</th><th>未實現損益</th><th>報酬</th><th>操作</th></tr></thead><tbody>'+
     ids.map(x=>{
       const p=a.pos[x], now=px(x), u=now==null?null:(now-p.avg)*p.qty*mult(m,x), r=now==null?null:(now-p.avg)/p.avg*100*Math.sign(p.qty);
-      const sc=syms(m).find(z=>z.id===x)||DV, lv=Core.riskLevels(m,sc,p,S.sym&&S.sym[x]);
+      const sc=syms(m).find(z=>z.id===x)||DV, lv=Core.riskLevels(m,effRisk(m,sc,x),p,S.sym&&S.sym[x]);
       return '<tr><td>'+esc(nameOf(m,x))+(p.qty<0?' <span class="dn">空</span>':'')+'</td>'+
         '<td class="num">'+fqty(m,Math.abs(p.qty))+'</td>'+
         '<td class="num">'+fpx(m,p.avg)+'</td><td class="num">'+fpx(m,now)+'</td>'+
@@ -1019,6 +1019,8 @@ function markDirty(){ cfgDirty=true; const e=$('#cfgstate'); if(e) e.textContent
 /* 一律以 main 上最新的設定檔為基底：
    手動指令、暫停／恢復傳入函式，只改那一個欄位；
    編輯器儲存時保留線上的 paused、commands、aiSince、aiSinceBy，其他設定若在別處被改過會先詢問 */
+/* Claude 判斷的標的：引擎實際用的是 Claude 給的停損停利（期貨用點數、其餘用百分比），顯示停損價時要套用同一組，不能直接用設定檔的保底值 */
+function effRisk(m,s,id){ const r=S&&S.sym&&S.sym[id]&&S.sym[id].aiRisk; if(!s||s.type!=='ai'||!r||!(+r.sl>0||+r.tp>0||+r.trail>0)) return s; return Object.assign({},s,{unit:m==='fut'?'pts':'pct',sl:+r.sl||0,tp:+r.tp||0,trail:+r.trail||0,trailAct:+r.trailAct||0}); }
 const CFG_KEEP=['paused','commands','aiSince','aiSinceBy'];
 async function saveCfg(mut, commitMsg){
   const only=typeof mut==='function'; let obj;
@@ -1489,7 +1491,7 @@ function drawChart(){
   const closes=bars.map(b=>b.c), maF=Core.sma(closes,fN), maS=Core.sma(closes,sN);
   const activeInd=resolveSubInd(s);
   const p=S.acct[m].pos[id];
-  const lv=p?Core.riskLevels(m,s,p,S.sym&&S.sym[id]):null;
+  const lv=p?Core.riskLevels(m,effRisk(m,s,id),p,S.sym&&S.sym[id]):null;
 
   if(!bars.length){
     destroyLwc();

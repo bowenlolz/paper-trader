@@ -594,6 +594,58 @@ const inDay = ms => { const d = new Date(ms + 8 * 3600e3 - 1000), hm = d.getUTCH
     r = await X.collect({ fetch: ok, now: r.ctx.fail.pcr.next + 1000, gap: 0, prev: r.ctx, state: {} });
     if (!r.ctx.errors.pcr) assert(!r.ctx.fail.pcr, '成功後應清掉失敗紀錄');
   });
+  await test('修正：K 棒中途進場時，進場前的低點不會觸發停損；平倉後清掉 Claude 給的停損', async () => {
+    const w = world(); w.now = Date.UTC(2026, 11, 8, 2, 1); const c = baseCfg(); c.tf = '15m'; delete c.paused; c.risk = { maxDrawdownPct: 0, cooldownHours: 24 };
+    c.symbols = [{ market: 'crypto', id: 'BTCUSDT', on: true, type: 'ai', dir: 'both', pct: 25 }];
+    let S = null; for (let i = 0; i < 2; i++) { S = await runOnce({ fetch: w.fetch, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now }); w.now += 60000; }
+    const bar0 = Math.floor(w.now / 900000) * 900000; let entry = null;
+    /* 進場那一根 K 棒的最低價改成比進場價低 5%（發生在進場之前），收盤價不變 */
+    const dip = async (url, o) => { const r = await w.fetch(url, o); if (!url.includes('klines')) return r; const j = await r.json(); j.forEach(k => { if (k[0] === bar0) k[3] = String((entry || +k[4]) * 0.95); }); return { ok: true, status: 200, json: async () => j }; };
+    S = await runOnce({ fetch: dip, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now, decision: { items: [{ id: 'E1', ts: w.now - 1000, symbol: 'BTCUSDT', action: 'long', sl: 2, reason: '測試' }] } });
+    assert(S.acct.crypto.pos.BTCUSDT.qty > 0, '應已做多'); entry = S.acct.crypto.pos.BTCUSDT.avg; assert(S.sym.BTCUSDT.entryT > bar0 / 1000, '應記下進場時間');
+    w.now = bar0 + 900000 + 30000; // 那一根收完之後
+    S = await runOnce({ fetch: dip, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now });
+    assert(S.acct.crypto.pos.BTCUSDT, '進場前的低點不應觸發停損'); assert.strictEqual(S.acct.crypto.trades.length, 1);
+    /* 進場之後的 K 棒照常用高低點檢查 */
+    const bar1 = bar0 + 900000, dip2 = async (url, o) => { const r = await w.fetch(url, o); if (!url.includes('klines')) return r; const j = await r.json(); j.forEach(k => { if (k[0] === bar1) k[3] = String(entry * 0.95); }); return { ok: true, status: 200, json: async () => j }; };
+    w.now = bar1 + 900000 + 30000; S = await runOnce({ fetch: dip2, config: JSON.parse(JSON.stringify(c)), state: S, now: w.now });
+    assert(!S.acct.crypto.pos.BTCUSDT, '進場後的 K 棒碰到停損應出場'); assert(/停損/.test(S.acct.crypto.trades.slice(-1)[0].reason));
+    assert(!S.sym.BTCUSDT.aiRisk && !S.sym.BTCUSDT.entryT, '部位歸零後應清掉 Claude 給的停損與進場時間');
+  });
+  await test('修正：國定假日不會多出一根日 K，先前誤加的也會清掉；盤中未收完的日 K 不拿來判定規則；規則資料過期判斷', async () => {
+    const c = baseCfg(); delete c.paused;
+    c.symbols = [{ market: 'tw', id: '0050', name: '元大台灣50', on: true, tf: '1d', type: 'trend', fast: 20, slow: 60, pct: 25, odd: true, sl: 4, tp: 0, trail: 4, trailAct: 5 }];
+    const mk = (tl, skipDay) => async url => {
+      if (url.includes('STOCK_DAY')) { const m = url.match(/date=(\d{4})(\d{2})01/), y = +m[1] - 1911, mo = m[2], data = [];
+        for (let d = 1; d <= 22; d++) { if (m[1] + mo + String(d).padStart(2, '0') >= skipDay) continue; const p = (80 + (+mo) * 0.8 + d * 0.05).toFixed(2); data.push([y + '/' + mo + '/' + String(d).padStart(2, '0'), '5000000', '400000000', p, (+p + 0.5).toFixed(2), (+p - 0.5).toFixed(2), p, '0', '100']); }
+        return { ok: true, status: 200, json: async () => ({ stat: 'OK', data }) }; }
+      if (url.includes('mis.twse')) return { ok: true, status: 200, json: async () => ({ msgArray: [{ c: '0050', n: '元大台灣50', z: '91.50', y: '90.80', tlong: String(tl) }] }) };
+      return { ok: false, status: 429, json: async () => ({}) }; };
+    const now = Date.UTC(2026, 11, 18, 2, 5), dOf = b => new Date(b.t * 1000 + 8 * 3600e3).toISOString().slice(0, 10).replace(/-/g, ''); // 週五台北 10:05
+    /* 對照組：正常交易日、報價是今天的 → 有今天的 K 棒 */
+    let S = await runOnce({ fetch: mk(now - 60000, '20261218'), config: JSON.parse(JSON.stringify(c)), state: null, now });
+    assert.strictEqual(dOf(S.sym['0050'].series.slice(-1)[0]), '20261218', '交易日應有今天的 K 棒');
+    /* 假日：證交所回的是前一天的收盤報價 → 不應多出今天的 K 棒 */
+    S = await runOnce({ fetch: mk(Date.UTC(2026, 11, 17, 5, 30), '20261218'), config: JSON.parse(JSON.stringify(c)), state: null, now, holidays: ['20261218'] });
+    assert.strictEqual(dOf(S.sym['0050'].series.slice(-1)[0]), '20261217', '休市日不應新增 K 棒');
+    /* 不在休市表上、但報價還停在昨天（例如臨時停市）→ 一樣不新增 */
+    S = await runOnce({ fetch: mk(Date.UTC(2026, 11, 17, 5, 30), '20261218'), config: JSON.parse(JSON.stringify(c)), state: null, now });
+    assert.strictEqual(dOf(S.sym['0050'].series.slice(-1)[0]), '20261217', '報價不是今天的就不新增 K 棒');
+    /* 先前已經誤加的假 K 棒：下一次執行時清掉 */
+    const S0 = JSON.parse(JSON.stringify(S)); S0.sym['0050'].series.push({ t: Date.UTC(2026, 11, 18, 1, 0) / 1000, o: 91.5, h: 91.5, l: 91.5, c: 91.5, v: 0 });
+    S = await runOnce({ fetch: mk(Date.UTC(2026, 11, 17, 5, 30), '20261218'), config: JSON.parse(JSON.stringify(c)), state: S0, now: now + 300000, holidays: ['20261218'] });
+    assert(!S.sym['0050'].series.some(b => dOf(b) === '20261218'), '休市日的假 K 棒應被清掉');
+    /* 規則對照用的小工具 */
+    const RU = require('../engine/rules.js'), day = [{ t: Date.UTC(2026, 11, 17, 1, 0) / 1000 }, { t: Date.UTC(2026, 11, 18, 1, 0) / 1000 }];
+    assert.strictEqual(RU.dropOpenDaily(day, Date.UTC(2026, 11, 18, 2, 0)).length, 1, '10:00 今天的日 K 還沒收完，應拿掉');
+    assert.strictEqual(RU.dropOpenDaily(day, Date.UTC(2026, 11, 18, 6, 0)).length, 2, '14:00 已收盤，應保留');
+    assert.strictEqual(RU.dropOpenDaily(day, Date.UTC(2026, 11, 19, 2, 0)).length, 2, '隔天不受影響');
+    const mon10 = Date.UTC(2026, 11, 28, 2, 0), mon20 = Date.UTC(2026, 11, 28, 12, 0), hol = ['20261225'];
+    assert.strictEqual(RU.ruleStale('20261224', mon10, 'fut', hol), false, '週一早上：上一個交易日是 12/24（12/25 休市），不算過期');
+    assert.strictEqual(RU.ruleStale('20261223', mon10, 'fut', hol), true); assert.strictEqual(RU.ruleStale('20261224', mon20, 'fut', hol), true, '週一晚上應該已有當天日線');
+    assert.strictEqual(RU.ruleStale('20261224', Date.UTC(2026, 11, 28, 5, 0), 'tw', hol), false, '13:00 台股還沒收盤'); assert.strictEqual(RU.ruleStale('20261224', Date.UTC(2026, 11, 28, 6, 30), 'tw', hol), true);
+    assert.strictEqual(RU.ruleStale('20261226', mon10, 'crypto', hol), false); assert.strictEqual(RU.ruleStale('20261222', mon10, 'crypto', hol), true);
+  });
   console.log(results.join('\n')); console.log(failed ? '\n有 ' + failed + ' 項失敗' : '\n全部 ' + results.length + ' 項通過');
   process.exit(failed ? 1 : 0);
 })();

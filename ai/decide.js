@@ -17,8 +17,8 @@ const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')),
 if (!s || s.type !== 'ai') die(symbol + ' 目前不是「由 Claude 判斷」模式，沒有寫入');
 /* 停損停利的單位：期貨用點數，台股與加密貨幣用百分比 */
 const mk = s.market || 'fut', isFut = mk === 'fut', entry = action === 'long' || action === 'short';
-if (isFut) { if (entry && !(sl >= 50 && sl <= 600)) die('進場一定要給停損點數 --sl（50～600 點）'); if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小'); }
-else { if (entry && !(sl >= 0.5 && sl <= 15)) die('進場一定要給停損百分比 --sl（0.5～15，單位 %）'); if (tp && tp < 0.5) die('--tp 太小'); if (trail && trail < 0.5) die('--trail 太小'); }
+if (isFut) { if ((entry || sl > 0) && !(sl >= 50 && sl <= 600)) die('停損點數 --sl 要在 50～600 點之間（進場一定要給；hold 有給也要在這個範圍）'); if (tp && tp < 30) die('--tp 太小'); if (trail && trail < 50) die('--trail 太小'); }
+else { if ((entry || sl > 0) && !(sl >= 0.5 && sl <= 15)) die('停損百分比 --sl 要在 0.5～15 之間（單位 %；進場一定要給，hold 有給也要在這個範圍）'); if (tp && tp < 0.5) die('--tp 太小'); if (trail && trail < 0.5) die('--trail 太小'); }
 if (action === 'short' && !(mk !== 'tw' && s.dir === 'both')) die(symbol + ' 設定為只做多，不能放空');
 const sh = c => execSync(c, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 let price = null, pos = null, ddRemNtd = null, eqNow = null;
@@ -39,8 +39,11 @@ if (!isFut && entry && ddRemNtd != null && eqNow != null && !force) { const est 
 /* 對照可回測的規則（目前只有台指期）：方向和規則不同就要寫明偏離原因，之後才能比較「照規則」和「實際判斷」哪個好 */
 let rule = null; const deviate = String(opt('deviate') || '').trim();
 if (isFut) { try { const HD = JSON.parse(sh('git show origin/data:histD.json')); let HC = null; try { HC = JSON.parse(sh('git show origin/data:histC.json')); } catch (e) {} const v = require('../engine/rules.js').verdict(HD, HC, cfg); if (v) rule = { date: v.date, target: v.target, signal: v.signal }; } catch (e) {} }
-if (!isFut) { try { const RU = require('../engine/rules.js'), dirG = RU.GENERIC_OFFICIAL[symbol] || 'long'; let gb = null; if (mk === 'crypto') { const HX = JSON.parse(sh('git show origin/data:histX.json')); gb = HX[symbol] ? RU.toBars(HX[symbol]) : null; } else { const b = (JSON.parse(sh('git show origin/data:state.json')).bars || {})[symbol] || []; if (b.length > 1 && b[b.length - 1].t - b[b.length - 2].t >= 86400) gb = RU.toBars(b.map(x => [x.t, x.o, x.h, x.l, x.c])); } const v = gb ? RU.verdictGeneric(gb, dirG) : null; if (v) rule = { date: v.date, target: v.target, signal: v.signal }; } catch (e) {} }
-if (rule && entry) { const want = action === 'long' ? 1 : -1; if (want !== rule.target && deviate.length < 10) die('這次' + (want > 0 ? '做多' : '放空') + '和規則的目標部位（' + (rule.target > 0 ? '做多' : rule.target < 0 ? '放空' : '空手') + '）不同。若確定要做，請加 --deviate "偏離規則的原因"（至少 10 個字）；否則改送 hold'); }
+if (!isFut) { try { const RU = require('../engine/rules.js'), dirG = RU.GENERIC_OFFICIAL[symbol] || 'long'; let gb = null; if (mk === 'crypto') { const HX = JSON.parse(sh('git show origin/data:histX.json')); gb = HX[symbol] ? RU.toBars(HX[symbol]) : null; } else { const b = RU.dropOpenDaily((JSON.parse(sh('git show origin/data:state.json')).bars || {})[symbol] || [], Date.now()); if (b.length > 1 && b[b.length - 1].t - b[b.length - 2].t >= 86400) gb = RU.toBars(b.map(x => [x.t, x.o, x.h, x.l, x.c])); } const v = gb ? RU.verdictGeneric(gb, dirG) : null; if (v) rule = { date: v.date, target: v.target, signal: v.signal }; } catch (e) {} }
+/* 規則用的日 K 過期時（例如資料來源被擋），規則的判定不能當成把關依據：標記起來、印出警告，不拿它要求或免除偏離原因 */
+if (rule) { let hol = []; try { hol = (JSON.parse(sh('git show origin/data:context.json')).hol || {}).dates || []; } catch (e) {}
+  if (require('../engine/rules.js').ruleStale(rule.date, Date.now(), mk, hol)) { rule.stale = true; console.error('⚠ 規則用的日 K 只到 ' + rule.date + '，已經過期，這次無法對照規則（紀錄會標記 stale）'); } }
+if (rule && !rule.stale && entry) { const want = action === 'long' ? 1 : -1; if (want !== rule.target && deviate.length < 10) die('這次' + (want > 0 ? '做多' : '放空') + '和規則的目標部位（' + (rule.target > 0 ? '做多' : rule.target < 0 ? '放空' : '空手') + '）不同。若確定要做，請加 --deviate "偏離規則的原因"（至少 10 個字）；否則改送 hold'); }
 const ts = Date.now(), id = new Date(ts + 8 * 3600e3).toISOString().slice(0, 16).replace(/[-:T]/g, '') + '-' + Math.random().toString(36).slice(2, 6);
 /* 團隊討論：技術面、籌碼面、消息面各自表態（long／short／hold），風控表態（ok／no），反方提出質疑，最後由主審決定。
    每個角色的立場都記進紀錄，之後才能統計誰比較準。進場的門檻寫死在這裡：三個分析角色至少兩個同方向、沒有人反方向、風控同意 */

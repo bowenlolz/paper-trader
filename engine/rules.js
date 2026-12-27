@@ -157,7 +157,24 @@ async function fetchBtcDaily(opt) {
     if (j.length < 1000) break; start = j[j.length - 1][0] + 86400e3; await sleep(400 * (opt.gap == null ? 1 : opt.gap)); }
   H.built = now; return H;
 }
-module.exports = { VARIANTS, OFFICIAL, GENERIC_OFFICIAL, fetchChips, prepare, conds, ruleSig, run, study, verdict, simpleRun, verdictGeneric, studyGeneric, fetchBtcDaily, toBars };
+/* 台股盤中（台北 13:35 以前）今天那根日 K 還沒收完，不能當成收盤拿來判定規則：先拿掉 */
+function dropOpenDaily(rows, nowMs) {
+  const b = (rows || []).slice(); if (!b.length) return b;
+  const d = new Date(nowMs + 8 * 3600e3), hm = d.getUTCHours() * 60 + d.getUTCMinutes();
+  if (ymdOf(b[b.length - 1].t * 1000) === ymdOf(nowMs) && hm < 815) b.pop();
+  return b;
+}
+/* 規則用的日 K 是不是過期了：最後一根的日期早於「應該已經有的最近一個交易日」就算過期。
+   期貨日線每個交易日 17:40 更新（排程可能延遲，抓 19:30）；台股 13:35 收盤（抓 14:00）；加密貨幣的日線只在平日更新，超過 4 天才算過期 */
+function ruleStale(date, nowMs, market, holidays) {
+  if (!date) return true; const hol = new Set(holidays || []);
+  if (market === 'crypto') return String(date) < ymdOf(nowMs - 4 * 86400e3);
+  const cut = market === 'fut' ? 19 * 60 + 30 : 14 * 60, d0 = new Date(nowMs + 8 * 3600e3);
+  let t = nowMs; if (d0.getUTCHours() * 60 + d0.getUTCMinutes() < cut) t -= 86400e3;
+  for (let i = 0; i < 20; i++, t -= 86400e3) { const wd = new Date(t + 8 * 3600e3).getUTCDay(), k = ymdOf(t); if (wd >= 1 && wd <= 5 && !hol.has(k)) return String(date) < k; }
+  return false;
+}
+module.exports = { dropOpenDaily, ruleStale, VARIANTS, OFFICIAL, GENERIC_OFFICIAL, fetchChips, prepare, conds, ruleSig, run, study, verdict, simpleRun, verdictGeneric, studyGeneric, fetchBtcDaily, toBars };
 
 if (require.main === module) {
   const hp = process.argv[3] || 'data/histC.json'; let H = null; try { H = JSON.parse(fs.readFileSync(hp, 'utf8')); } catch (e) {}

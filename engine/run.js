@@ -170,7 +170,8 @@ function makeTrader(cfg, S, sec, byId) {
     if (!r.ok) { S.errors[id] = '下單失敗：' + r.msg; return false; }
     const t = r.trade, ss = S.sym[id] || (S.sym[id] = {}), np = posOf(m, id), nq = np ? np.qty : 0;
     const flipped = prev === 0 || Math.sign(prev) !== Math.sign(nq);
-    if (!np) { ss.best = null; ss.atr = null; } else if (flipped) { ss.best = t.price; ss.atr = ss.atrNow || null; }
+    /* 部位歸零：清掉進場時間與 Claude 給的停損停利，避免套到之後的部位上；新部位記下進場時間 */
+    if (!np) { ss.best = null; ss.atr = null; delete ss.entryT; delete ss.aiRisk; } else if (flipped) { ss.best = t.price; ss.atr = ss.atrNow || null; ss.entryT = tSec; }
     const key = dayKey(m, tSec); if (!ss.day || ss.day.key !== key) ss.day = { key, pnl: 0, entries: 0 };
     if (t.pnl != null) ss.day.pnl += t.pnl;
     if (nq !== 0 && (flipped || Math.abs(nq) > Math.abs(prev))) ss.day.entries++;
@@ -239,7 +240,8 @@ function makeTrader(cfg, S, sec, byId) {
     const b = bars[i], id = s.id; S.q[id] = Object.assign(S.q[id] || {}, { last: b.c });
     const info = m === 'fut' ? futBarInfo(b.t, bSec) : null;
     if (info && s.night === false && info.night) return;
-    riskBar(m, s, b, ss, bSec);
+    /* K 棒中途才進場的那一根（Claude 判斷、手動指令）：高低點包含進場前的價格，不能拿來判斷停損停利，只用收盤價檢查 */
+    riskBar(m, s, ss.entryT && b.t < ss.entryT ? { t: b.t, o: b.c, h: b.c, l: b.c, c: b.c } : b, ss, bSec);
     if (info && info.last && (s.flat || s.night === false)) { const p = posOf(m, id); if (p) order(m, id, -Math.sign(p.qty), Math.abs(p.qty), b.c, b.t + bSec, '收盤前平倉'); return; }
     if (!S.acct[m].halt && !(ss.cool && b.t < ss.cool)) {
       const pCur = posOf(m, id), ex = pCur ? Core.exitSignal(bars, i, s, pCur.qty) : null;
@@ -361,11 +363,14 @@ async function runOnce(opt) {
           } catch (e) { ss.histErr = String((e && e.message) || e); }
         }
         let qv = null; try { qv = await twQuote(f, id); } catch (e) {}
-        bars = (ss.series || []).slice();
+        /* 休市日不會有日 K：先前在國定假日誤加的假 K 棒（開高低收都等於前一天收盤）在這裡清掉 */
+        bars = (ss.series || []).filter(b => !HOLIDAYS.has(ymdTpe(b.t * 1000)));
         if (qv && qv.price != null) {
           const fresh = qv.tl > 0 && now - qv.tl < 20 * 60000;
           if (s.on && fresh) riskBar(m, s, { t: todayStart - symSec, o: qv.price, h: qv.price, l: qv.price, c: qv.price }, ss, symSec);
-          if (wd >= 1 && wd <= 5 && hm >= 540) {
+          /* 報價時間必須是今天、今天也不是休市日，才算今天的 K 棒；否則國定假日會用前一天的收盤價多出一根假 K 棒 */
+          const quoteToday = qv.tl > 0 && ymdTpe(qv.tl) === ymdTpe(now) && !HOLIDAYS.has(ymdTpe(now));
+          if (wd >= 1 && wd <= 5 && hm >= 540 && quoteToday) {
             const lastB = bars[bars.length - 1];
             if (lastB && lastB.t === todayStart) { lastB.h = Math.max(lastB.h, qv.price); lastB.l = Math.min(lastB.l, qv.price); lastB.c = qv.price; }
             else if (!lastB || todayStart > lastB.t) bars.push({ t: todayStart, o: qv.price, h: qv.price, l: qv.price, c: qv.price, v: 0 });
