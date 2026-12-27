@@ -55,12 +55,22 @@ function parseFile(zip) {
   if (!H.files.length) { console.error('沒有下載到任何檔案'); process.exit(1); }
   /* 期交所只提供最近 30 個交易日，所以把之前已經存下來、更早的 K 線接在前面，歷史才會越存越長。
      舊資料可能停在上一個合約的價位：用兩份資料重疊那段的收盤價差（取中位數）平移後再接上 */
-  const olds = [out, require('path').join(__dirname, 'seed-hist5.json')].map(p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } }).filter(o => o && o.bars);
+  const olds = [out, require('path').join(__dirname, 'seed-hist5.json')].map((p, k) => { try { const o = JSON.parse(fs.readFileSync(p, 'utf8')); o.mine = k === 0; return o; } catch (e) { return null; } }).filter(o => o && o.bars);
+  const mineOld = olds.find(o => o.mine); if (mineOld && mineOld.gaps) H.gaps = JSON.parse(JSON.stringify(mineOld.gaps));
   let kept = 0;
   for (const O of olds) for (const id of Object.keys(H.bars)) {
     const nb = H.bars[id], ob = O.bars[id] || []; if (!nb.length || !ob.length || ob[0][0] >= nb[0][0]) continue;
     const idx = new Map(nb.map(b => [b[0], b[4]])), diffs = ob.filter(b => idx.has(b[0])).map(b => idx.get(b[0]) - b[4]).sort((x, y) => x - y);
-    if (diffs.length < 20) continue; // 沒有足夠的重疊可以對齊就不接，避免接出假跳空
+    if (diffs.length < 20) {
+      /* 沒有足夠的重疊可以對齊。種子檔不接（避免假跳空）；但自己累積的舊資料不能丟：
+         回補停太久（超過 30 個交易日）時兩段完全接不上，照原價接在前面並記下斷點，否則這次寫檔會把累積的歷史整批蓋掉 */
+      if (!O.mine) continue;
+      const first0 = nb[0][0], head0 = ob.filter(b => b[0] < first0); if (!head0.length) continue;
+      H.bars[id] = head0.concat(nb).slice(-KEEP); kept += head0.length;
+      H.gaps = H.gaps || {}; (H.gaps[id] || (H.gaps[id] = [])).push({ at: first0, overlap: diffs.length });
+      console.log('警告：' + id + ' 的新舊資料重疊只有 ' + diffs.length + ' 根，無法對齊價位；舊 K 線照原價保留，斷點記在 gaps');
+      continue;
+    }
     const delta = diffs[Math.floor(diffs.length / 2)], first = nb[0][0];
     const head = ob.filter(b => b[0] < first).map(b => [b[0], b[1] + delta, b[2] + delta, b[3] + delta, b[4] + delta]);
     H.bars[id] = head.concat(nb).slice(-KEEP); kept += head.length;
