@@ -12,7 +12,7 @@
 - `main` 分支：程式與設定。`data` 分支：引擎自己寫的帳戶狀態與資料（`state.json`、`context.json`、`backtest.json`、`daily.json`、`hist*.json`、`archive/`）。
 - 引擎：`engine/run.js`（每 5 分鐘由 cron-job.org 觸發 `trade.yml`）、`engine/core.js`（指標與下單）、`engine/context.js`（盤面摘要與休市日曆）、`engine/backtest.js`、`engine/backfill.js`、`engine/daily.js`（十年日線研究）、`engine/rules.js`（可回測的規則基準與法人籌碼回補）。
 - Claude 判斷：`config.json` 裡三個標的的 `type` 都是 `ai`。排程任務「模擬交易 Claude 判斷（微台、BTC、0050）」每個交易日 08:52、09:52、10:52、11:52、15:52、18:52、21:52、22:52（台北時間）開新的工作階段，執行 `node ai/brief.js <標的>` 讀盤，再用 `node ai/decide.js ... --defer` 與 `node ai/decide.js push` 送出決定。引擎讀 `ai/decision.json` 執行；紀錄在 `ai/journal.jsonl`。
-- 團隊討論：每次判斷要有技術面、籌碼面、消息面（long／short／hold，BTC 的籌碼面可用 na）、風控（ok／no）、反方意見。進場門檻寫死在 `ai/decide.js`：有計票的角色至少兩個同方向、沒有反方向、風控 ok。門檻通過後，反方的質疑不是否決條件（使用者 2026-12-29 指定）：風險報酬比至少 1.5 比 1（`--tp` 至少是 `--sl` 的 1.5 倍，工具會檢查）就進場試單，不到才因反方質疑而不做。這條同時寫在排程任務的提示詞裡，兩邊要一起改。
+- 團隊討論：每次判斷要有技術面、籌碼面、消息面（long／short／hold，BTC 的籌碼面可用 na）、風控（ok／no）、反方意見。進場門檻寫死在 `ai/decide.js`：有計票的角色至少兩個同方向、沒有反方向、風控 ok。門檻通過後，反方的質疑不是否決條件（使用者 2026-12-29 指定）：風險報酬比至少 1.5 比 1（`--tp` 至少是 `--sl` 的 1.5 倍，工具會檢查）就進場試單，不到才因反方質疑而不做。這條由 `ai/brief.js` 在每份摘要開頭印出來給排程任務看；排程任務的提示詞（雲端，約 220KB 的設定無法從工具安全改寫）仍是舊句子「反方指出具體而且無法反駁的問題才不做」，使用者若從 App 改提示詞要一併更新。
 - 規則基準：TMF 用「價格＋外資期貨、只做多」（使用者看過回測後指定）；BTC 與 0050 用「只看價格、只做多」。方向與規則不同時必須加 `--deviate` 寫明原因。
 - 測試：`node tests/run-tests.js`（不連網路）。改引擎之前之後都要跑，全過才能推送。不要用 `| tail` 接在 `&&` 鏈裡判斷成敗。
 
