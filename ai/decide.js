@@ -12,7 +12,7 @@ if (action === 'push') { const shp = c => execSync(c, { cwd: root, encoding: 'ut
 if (!['long', 'short', 'flat', 'hold'].includes(action)) die('第一個參數要是 long、short、flat 或 hold');
 const sl = +opt('sl') || 0, tp = +opt('tp') || 0, trail = +opt('trail') || 0, trailAct = +opt('trailAct') || 0, reason = String(opt('reason') || '').trim(), symbol = opt('symbol') || 'TMF', dry = argv.includes('--dry'), force = argv.includes('--force');
 if (reason.length < 10) die('--reason 請寫清楚判斷理由（至少 10 個字）');
-if ((action === 'long' || action === 'short') && tp > 0 && tp < sl * 1.2 && !force) die('風險報酬比不足：--tp (' + tp + ') 至少需為 --sl (' + sl + ') 的 1.2 倍（若確定要送請加 --force）');
+if ((action === 'long' || action === 'short') && tp > 0 && tp < sl * 1.5 && !force) die('風險報酬比不足：--tp (' + tp + ') 至少需為 --sl (' + sl + ') 的 1.5 倍（若確定要送請加 --force）');
 const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8')), s = (cfg.symbols || []).find(x => x.id === symbol);
 if (!s || s.type !== 'ai') die(symbol + ' 目前不是「由 Claude 判斷」模式，沒有寫入');
 /* 停損停利的單位：期貨用點數，台股與加密貨幣用百分比 */

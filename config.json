@@ -182,7 +182,7 @@
     }
   ],
   "risk": {
-    "maxDrawdownPct": 15,
+    "maxDrawdownPct": 20,
     "cooldownHours": 24,
     "ddThrottle": true
   },

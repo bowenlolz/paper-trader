@@ -12,7 +12,7 @@
 - `main` 分支：程式與設定。`data` 分支：引擎自己寫的帳戶狀態與資料（`state.json`、`context.json`、`backtest.json`、`daily.json`、`hist*.json`、`archive/`）。
 - 引擎：`engine/run.js`（每 5 分鐘由 cron-job.org 觸發 `trade.yml`）、`engine/core.js`（指標與下單）、`engine/context.js`（盤面摘要與休市日曆）、`engine/backtest.js`、`engine/backfill.js`、`engine/daily.js`（十年日線研究）、`engine/rules.js`（可回測的規則基準與法人籌碼回補）。
 - Claude 判斷：`config.json` 裡三個標的的 `type` 都是 `ai`。排程任務「模擬交易 Claude 判斷（微台、BTC、0050）」每個交易日 08:52、09:52、10:52、11:52、15:52、18:52、21:52、22:52（台北時間）開新的工作階段，執行 `node ai/brief.js <標的>` 讀盤，再用 `node ai/decide.js ... --defer` 與 `node ai/decide.js push` 送出決定。引擎讀 `ai/decision.json` 執行；紀錄在 `ai/journal.jsonl`。
-- 團隊討論：每次判斷要有技術面、籌碼面、消息面（long／short／hold，BTC 的籌碼面可用 na）、風控（ok／no）、反方意見。進場門檻寫死在 `ai/decide.js`：有計票的角色至少兩個同方向、沒有反方向、風控 ok。
+- 團隊討論：每次判斷要有技術面、籌碼面、消息面（long／short／hold，BTC 的籌碼面可用 na）、風控（ok／no）、反方意見。進場門檻寫死在 `ai/decide.js`：有計票的角色至少兩個同方向、沒有反方向、風控 ok。門檻通過後，反方的質疑不是否決條件（使用者 2026-12-29 指定）：風險報酬比至少 1.5 比 1（`--tp` 至少是 `--sl` 的 1.5 倍，工具會檢查）就進場試單，不到才因反方質疑而不做。這條同時寫在排程任務的提示詞裡，兩邊要一起改。
 - 規則基準：TMF 用「價格＋外資期貨、只做多」（使用者看過回測後指定）；BTC 與 0050 用「只看價格、只做多」。方向與規則不同時必須加 `--deviate` 寫明原因。
 - 測試：`node tests/run-tests.js`（不連網路）。改引擎之前之後都要跑，全過才能推送。不要用 `| tail` 接在 `&&` 鏈裡判斷成敗。
 
@@ -28,6 +28,7 @@
 ## 目前狀態（2026-12-27）
 
 - 三個帳戶都沒有部位。期貨權益約 91,657（起始 100,000），回撤上限 15%。改由 Claude 判斷以來全部是觀望，還沒有進場紀錄。
+- 2026-12-29：使用者因為一直沒有交易，把回撤上限放寬到 20%（`config.json` 的 `risk.maxDrawdownPct`，三個帳戶共用），並放寬反方否決（見上面「團隊討論」）。BTC 與 0050 的規則目標是空手時仍要 `--deviate` 才能進場，這點沒有動。
 - **期交所從 12/25 08:55 起對 GitHub 主機回 403（Cloudflare 驗證頁）**。微台的報價、K 線、三大法人期貨、Put/Call 比都抓不到。每週的歷史回補排程（`backfill.yml`）已暫停。已排 12/28 09:12 的檢查。若持續被擋，要和使用者討論改用永豐 Shioaji API（他的券商）、富果或 FinMind，都需要他申請金鑰。
 - 期交所三大法人期貨資料只能下載到 2024 年 1 月，所以「外資期貨」這項條件只驗證了近三年。
 - 0050 的日 K 只有不到一年，還沒有長期回測；為了不被證交所擋，沒有大量回補。
