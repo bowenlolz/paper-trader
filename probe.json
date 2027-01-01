@@ -1,0 +1,35 @@
+{
+ "at": "2026-12-25T06:40:58.892Z",
+ "r": [
+  {
+   "name": "taifex pcr",
+   "http": "403 5409 text/html; charset=UTF-8",
+   "len": 5409,
+   "head": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta http-equiv=\"X-UA-Compatible\" content=\"IE=Edge\"><meta name=\"robots\" content=\"noindex,nofollow\"><meta name=\"viewport\" content=\"width=device-width,initial-scal"
+  },
+  {
+   "name": "taifex home",
+   "http": "403 5113 text/html; charset=UTF-8",
+   "len": 5113,
+   "head": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta http-equiv=\"X-UA-Compatible\" content=\"IE=Edge\"><meta nam"
+  },
+  {
+   "name": "mis quote",
+   "http": "403 5448 text/html; charset=UTF-8",
+   "len": 5448,
+   "head": "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><meta http-equiv=\"X-UA-Compatible\" content=\"IE=Edge\"><meta name=\"robots\" content=\"noindex,nofollow\"><meta name=\"viewport\" content=\"width=device-width,initial-scal"
+  },
+  {
+   "name": "twse holiday 115a",
+   "http": "200 2783 application/json;charset=UTF-8",
+   "len": 1465,
+   "head": "{\"stat\":\"ok\",\"date\":\"20260101\",\"title\":\"115 年市場開休市日期\",\"fields\":[\"日期\",\"名稱\",\"說明\"],\"data\":[[\"2026-01-01\",\"中華民國開國紀念日\",\"依規定放假1日。\"],[\"2026-01-02\",\"國曆新年開始交易日\",\"國曆新年開始交易。\"],[\"2026-02-11\",\"農曆春節前最後交易日\",\"農曆春節前最後"
+  },
+  {
+   "name": "twse holiday 115b",
+   "http": "200 3463 application/json;charset=UTF-8",
+   "len": 1759,
+   "head": "{\"stat\":\"ok\",\"date\":\"20270101\",\"title\":\"116 年市場開休市日期\",\"fields\":[\"日期\",\"名稱\",\"說明\"],\"data\":[[\"2027-01-01\",\"中華民國開國紀念日\",\"依規定放假1日。\"],[\"2027-01-04\",\"國曆新年開始交易日\",\"國曆新年開始交易。\"],[\"2027-02-01\",\"農曆春節前最後交易日\",\"農曆春節前最後"
+  }
+ ]
+}
